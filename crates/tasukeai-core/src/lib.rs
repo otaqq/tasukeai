@@ -7,7 +7,7 @@ pub mod config;
 pub mod decide;
 pub mod leases;
 
-pub use collect::{collect, Collected};
+pub use collect::{collect, history, Collected};
 pub use config::{Check, Config, ConfigError, Job, Machine, Metrics, Mode, Order, Rule, State, Ui};
 pub use decide::{
     assess, assess_by, assess_with, pick, pick_by, rank, rank_by, rank_with, spread, spread_by, Assessment, Candidate,

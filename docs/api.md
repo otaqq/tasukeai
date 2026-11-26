@@ -35,6 +35,7 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 | `DELETE /leases/<id>` | give the machine back |
 | `POST /holds` | keep a machine out by hand: `{"machine", "job"?, "minutes"?, "note"?}`; 201 with the hold |
 | `GET /holds` | the holds that have not run out |
+| `GET /history?machine=<m>&signal=<s>&seconds=N[&end=T]` | the past of signals (one machine's, one signal on every machine, or one of one) from the metrics server: `{start, end, step, series: [{machine, signal, points: [[t, v], ...]}], no_history, errors}`; below |
 | `DELETE /holds/<id>` | end a hold |
 
 ## Leases
@@ -90,6 +91,16 @@ stale signal fails them; the reason ends in `(asked by the caller)`.
 way than the job's `order` for one decision (e.g. urgent work on a job ordered by energy,
 [configuration.md](configuration.md#order)). An unknown value is a 400. The assessment says the `order` it used, and
 each usable machine carries `energy_j` (its watts × the job's seconds on it) when both are known.
+
+## History
+
+`GET /history` sends the configured PromQL of each signal (never a query from the caller) to `[metrics] url` as a
+`query_range`, from `end` (default now) back `seconds` (default 3600, from 60 up to 7 days), with a step of
+`seconds / 1000` rounded up and at least 15 s, so about 1000 points a series. Give `machine`, `signal` or both (400
+with neither, 404 for an unknown machine). Signals from HTTP checks have no history and are listed in `no_history`;
+a query that fails is in `errors` and the others still answer. The queries of a request run in parallel and wait up
+to `[metrics] timeout_ms` or 10 s, whichever is longer. Measured against VictoriaMetrics: one machine's 9 signals over
+7 days 0.9 s (205 KB), one signal on 4 machines over 7 days 0.5 s.
 
 ## Holds
 

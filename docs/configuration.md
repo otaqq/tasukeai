@@ -210,7 +210,7 @@ enabled = true
 ```
 
 A read-only page at `/ui`, in English or Japanese (the browser's language, or the one chosen in the header, kept in
-the browser). A side menu groups the pages (now: Overview, Jobs, Machines; records: Leases, Holds); below 800 px it
+the browser). A side menu groups the pages (now: Overview, Jobs, Machines, Signals; records: Leases, Holds); below 800 px it
 folds into a bar on top. A sticky header shows where you are, the language, the refresh switch and the time of the last
 read; a sticky footer shows the machines by state and the counts of leases, holds and collection errors. The page
 refreshes every 5 s (the switch is kept in the browser).
@@ -220,17 +220,25 @@ refreshes every 5 s (the switch is kept in the browser).
 - **Jobs**: for each job the usable machines (with free slots) and why the others are not. `#jobs/<name>`: the order
   used, the usable machines with priority, free slots, energy and endpoint, the reasons of the others, its leases.
 - **Machines**: every signal of every machine with its age (stale ones marked) and a small line. `#machines/<name>`:
-  a chart (uPlot) per signal, why it can or cannot take each job, its leases and holds.
+  a chart per signal, why it can or cannot take each job, its leases and holds.
+- **Signals**: a chart per signal with every machine as a line; `#signals/<name>`: one signal, larger.
+
+Charts (uPlot) read `GET /history` ([api.md](api.md#history)) over a range picked above them (1h, 6h, 24h, 7d; kept in
+the browser), every 30 s for an hour and every 2 min for longer ones. Drag to zoom in, double-click to zoom out (a
+zoom stays through a refresh); the cursors of every chart on the page move together and the legend under each reads
+the values at the cursor. A machine has the same color on every chart (its place among the machines by name, from a
+fixed list of eight), so a machine without a series does not repaint the others.
 - **Leases**, **Holds**: the ones that have not run out.
 
 A machine's state is the first that applies: *held* (a hold for every job; red), *down* (its `up` signal is 0; grey),
 *no data* (no signal newer than `stale_after_seconds`; grey), *leased* (any lease; blue), *free* (green). Values of
 signals named `…_bytes` are shown in GiB and `…_ratio` in percent.
 
-The lines and charts come from what the page has read since it was opened (kept in the browser tab, one point per
-collection, the last hour only: about 1 MB for 75 signals); the server keeps no history. Off by default, and then the
+The small lines show the last hour from `/history`; a signal from an HTTP check has no history there, so its line is
+what the page has read since it was opened (kept in the browser tab, one point per collection, the last hour only).
+The server keeps no history: the past is the metrics server's. Off by default, and then the
 routes do not exist. Its HTML, script, style and libraries (Preact, htm, uPlot; versions and licenses in
-`crates/tasukeai/ui/vendor/README.md`) are built into the binary (about 100 KB) and served as they are, with no build
+`crates/tasukeai/ui/vendor/README.md`) are built into the binary (about 110 KB) and served as they are, with no build
 step and nothing from a CDN; the browser reads the same JSON API as the CLI, so the page costs the server nothing
 between requests. Turn it on for one node where several run. With `TASUKEAI_API_KEY` set, the page's files are served
 without the key (they hold no data) and the page asks for the key, keeps it in the browser tab and sends it on its API

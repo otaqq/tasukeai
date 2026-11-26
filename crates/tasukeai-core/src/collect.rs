@@ -51,6 +51,67 @@ fn query(agent: &ureq::Agent, base: &str, expr: &str) -> Result<Option<f64>, Str
     parse_query_response(&body)
 }
 
+/// The points of a range query: the first series of a matrix as (time, value), NaN left out. Empty when there is
+/// no series.
+pub fn parse_range_response(body: &serde_json::Value) -> Result<Vec<(u64, f64)>, String> {
+    if body.get("status").and_then(|s| s.as_str()) != Some("success") {
+        return Err(format!(
+            "query failed: {}",
+            body.get("error").and_then(|e| e.as_str()).unwrap_or("no status")
+        ));
+    }
+    let data = body.get("data").ok_or("no data")?;
+    if data.get("resultType").and_then(|t| t.as_str()) != Some("matrix") {
+        return Err("expected a matrix".into());
+    }
+    let Some(values) = data["result"]
+        .as_array()
+        .and_then(|r| r.first())
+        .and_then(|s| s["values"].as_array())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        let t = v.get(0).and_then(|x| x.as_f64()).ok_or("sample without a time")?;
+        let text = v.get(1).and_then(|x| x.as_str()).ok_or("sample without a value")?;
+        let f: f64 = text.parse().map_err(|_| format!("not a number: {text}"))?;
+        if !f.is_nan() {
+            out.push((t as u64, f));
+        }
+    }
+    Ok(out)
+}
+
+/// The past of one signal of a machine: its configured PromQL (never one from a caller) as a range query from
+/// `start` to `end` every `step` seconds. None when the signal has no query (unknown, or from an HTTP check, which
+/// keeps no history).
+pub fn history(
+    cfg: &Config,
+    machine: &str,
+    signal: &str,
+    start: u64,
+    end: u64,
+    step: u64,
+    timeout_ms: u64,
+) -> Result<Option<Vec<(u64, f64)>>, String> {
+    let Some(expr) = cfg.queries_of(machine).remove(signal) else {
+        return Ok(None);
+    };
+    let base = cfg.metrics.url.as_deref().ok_or("signals need [metrics] url")?;
+    let url = format!("{}/api/v1/query_range", base.trim_end_matches('/'));
+    let resp = agent(timeout_ms)
+        .get(&url)
+        .query("query", &expr)
+        .query("start", &start.to_string())
+        .query("end", &end.to_string())
+        .query("step", &step.to_string())
+        .call()
+        .map_err(|e| e.to_string())?;
+    let body: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+    parse_range_response(&body).map(Some)
+}
+
 /// The value of one HTTP check (see `Check`). Err only when the JSON pointer finds no number.
 pub fn run_check(c: &Check, default_timeout_ms: u64) -> Result<f64, String> {
     let resp = match agent(c.timeout_ms.unwrap_or(default_timeout_ms)).get(&c.url).call() {
@@ -219,6 +280,48 @@ checks = [{{ signal = "status_up", url = "{h}/ok" }},
         assert_eq!(s["nowhere"].0, 0.0);
         // the node preset's cpu_busy_ratio and others hit the fake server's 500
         assert!(got.errors.iter().any(|e| e.starts_with("desk cpu_busy_ratio")));
+    }
+
+    #[test]
+    fn parses_matrix() {
+        let m = json!({"status": "success", "data": {"resultType": "matrix", "result": [
+            {"metric": {}, "values": [[100, "1"], [115.0, "NaN"], [130, "2.5"]]}]}});
+        assert_eq!(parse_range_response(&m), Ok(vec![(100, 1.0), (130, 2.5)]));
+        let e = json!({"status": "success", "data": {"resultType": "matrix", "result": []}});
+        assert_eq!(parse_range_response(&e), Ok(vec![]));
+        let v = json!({"status": "success", "data": {"resultType": "vector", "result": []}});
+        assert!(parse_range_response(&v).is_err());
+    }
+
+    fn prom_range(path: &str) -> Option<String> {
+        if !path.starts_with("/api/v1/query_range?") {
+            return None;
+        }
+        // the configured query is sent, with the range asked for
+        assert!(
+            path.contains("MemAvailable") && path.contains("start=100") && path.contains("step=15"),
+            "{path}"
+        );
+        Some(r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[100,"4"],[115,"5"]]}]}}"#.into())
+    }
+
+    #[test]
+    fn history_uses_the_configured_query_only() {
+        let p = serve(prom_range);
+        let cfg = Config::from_toml(&format!(
+            "[metrics]\nurl = \"{p}\"\n[machines.desk]\npriority = 1\naccel = \"cpu\"\npresets = [\"node\"]\n\
+             checks = [{{ signal = \"status_up\", url = \"http://127.0.0.1:9/\" }}]\n"
+        ))
+        .unwrap();
+        let got = history(&cfg, "desk", "ram_usable_bytes", 100, 130, 15, 2000).unwrap();
+        assert_eq!(got, Some(vec![(100, 4.0), (115, 5.0)]));
+        assert_eq!(
+            history(&cfg, "desk", "status_up", 100, 130, 15, 2000),
+            Ok(None),
+            "checks keep no history"
+        );
+        assert_eq!(history(&cfg, "desk", "nope", 100, 130, 15, 2000), Ok(None));
+        assert_eq!(history(&cfg, "nobody", "up", 100, 130, 15, 2000), Ok(None));
     }
 
     #[test]

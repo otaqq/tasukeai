@@ -28,7 +28,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tasukeai_core::{assess, assess_by, collect, rank_by, Collected, Config, Leases, Order, RenewError, Rule};
+use tasukeai_core::{assess, assess_by, collect, history, rank_by, Collected, Config, Leases, Order, RenewError, Rule};
 
 /// Rules of the caller for one decision, from the query: min.<signal>=<number>, max.<signal>=<number> (e.g. the free
 /// VRAM a model needs: min.vram_free_gb=10). Like configured rules, a missing or stale signal fails them.
@@ -530,6 +530,96 @@ async fn add_hold(State(app): State<Arc<App>>, Json(r): Json<HoldRequest>) -> Re
     }
 }
 
+#[derive(Deserialize)]
+struct HistoryQuery {
+    machine: Option<String>,
+    signal: Option<String>,
+    /// How far back from `end`, in seconds (default an hour, at most 7 days).
+    #[serde(default = "an_hour")]
+    seconds: u64,
+    /// Unix seconds; default now.
+    end: Option<u64>,
+}
+
+fn an_hour() -> u64 {
+    3600
+}
+
+const HISTORY_MAX_SECONDS: u64 = 7 * 24 * 3600;
+const HISTORY_POINTS: u64 = 1000;
+
+/// GET /history?machine=&signal=&seconds=: the past of the configured queries (one machine's signals, one signal on
+/// every machine, or one of one) from the metrics server, about 1000 points each. Signals from HTTP checks have none.
+async fn signal_history(State(app): State<Arc<App>>, Query(q): Query<HistoryQuery>) -> Response {
+    if q.machine.is_none() && q.signal.is_none() {
+        return err(StatusCode::BAD_REQUEST, "give machine, signal or both");
+    }
+    if let Some(m) = &q.machine {
+        if !app.cfg.machines.contains_key(m) {
+            return err(StatusCode::NOT_FOUND, format!("no machine {m}"));
+        }
+    }
+    let seconds = q.seconds.clamp(60, HISTORY_MAX_SECONDS);
+    let step = seconds.div_ceil(HISTORY_POINTS).max(15);
+    let end = q.end.unwrap_or_else(now);
+    let start = (end - seconds.min(end)) / step * step;
+    // (machine, signal) pairs with a query, and those whose signal comes from a check (no history)
+    let machines: Vec<String> = match &q.machine {
+        Some(m) => vec![m.clone()],
+        None => app.cfg.machines.keys().cloned().collect(),
+    };
+    let (mut pairs, mut none) = (Vec::new(), Vec::new());
+    for m in &machines {
+        let queries = app.cfg.queries_of(m);
+        let checks = app.cfg.machines[m].checks.iter().map(|c| c.signal.clone());
+        match &q.signal {
+            Some(s) if queries.contains_key(s) => pairs.push((m.clone(), s.clone())),
+            Some(s) => {
+                if checks.into_iter().any(|c| &c == s) {
+                    none.push(json!({"machine": m, "signal": s}));
+                }
+            }
+            None => {
+                pairs.extend(queries.into_keys().map(|s| (m.clone(), s)));
+                none.extend(checks.map(|s| json!({"machine": m, "signal": s})));
+            }
+        }
+    }
+    let timeout = app.cfg.metrics.timeout_ms.max(10_000);
+    let a = app.clone();
+    let results = tokio::task::spawn_blocking(move || {
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = pairs
+                .iter()
+                .map(|(m, s)| sc.spawn(|| history(&a.cfg, m, s, start, end, step, timeout)))
+                .collect();
+            pairs
+                .iter()
+                .zip(hs)
+                .map(|((m, s), h)| {
+                    (
+                        m.clone(),
+                        s.clone(),
+                        h.join().unwrap_or_else(|_| Err("panicked".into())),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    })
+    .await
+    .unwrap_or_default();
+    let (mut series, mut errors) = (Vec::new(), Vec::new());
+    for (m, s, r) in results {
+        match r {
+            Ok(Some(points)) => series.push(json!({"machine": m, "signal": s, "points": points})),
+            Ok(None) => {}
+            Err(e) => errors.push(format!("{m} {s}: {e}")),
+        }
+    }
+    Json(json!({"start": start, "end": end, "step": step, "series": series, "no_history": none, "errors": errors}))
+        .into_response()
+}
+
 async fn list_holds(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     Json(json!(app.leases.lock().unwrap().holds(now())))
 }
@@ -560,6 +650,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/leases/{id}/renew", post(renew_lease))
         .route("/leases/{id}", delete(release_lease))
         .route("/holds", post(add_hold).get(list_holds))
+        .route("/history", get(signal_history))
         .route("/holds/{id}", delete(end_hold))
         .layer(middleware::from_fn_with_state(app.clone(), require_key))
         .with_state(app)
@@ -795,6 +886,74 @@ endpoint = "llm"
         let app = App::with_key(Config::from_toml(cfg).unwrap(), key.map(String::from)).unwrap();
         tokio::spawn(async move { axum::serve(l, router(app)).await.unwrap() });
         format!("http://{addr}")
+    }
+
+    /// A metrics server that answers every range query with two points and records nothing else.
+    fn fake_metrics() -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("/api/v1/query_range?") {
+                    r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[100,"1"],[160,"0"]]}]}}"#
+                } else {
+                    r#"{"status":"success","data":{"resultType":"vector","result":[]}}"#
+                };
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                        .as_bytes(),
+                );
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn history_of_configured_queries() {
+        let p = fake_metrics();
+        let cfg = format!(
+            "[metrics]\nurl = \"{p}\"\n[machines.a]\npriority = 1\naccel = \"cpu\"\nqueries = {{ up = 'up{{instance=\"a\"}}' }}\n\
+             checks = [{{ signal = \"llm_up\", url = \"http://127.0.0.1:9/\" }}]\n\
+             [machines.b]\npriority = 2\naccel = \"cpu\"\nqueries = {{ up = 'up{{instance=\"b\"}}' }}\n"
+        );
+        let on = server_with(&cfg, None).await;
+        tokio::task::spawn_blocking(move || {
+            let get = |q: &str| -> serde_json::Value {
+                ureq::get(&format!("{on}/history?{q}"))
+                    .call()
+                    .unwrap()
+                    .into_json()
+                    .unwrap()
+            };
+            let v = get("signal=up&seconds=3600&end=7200");
+            assert_eq!(v["step"], 15, "an hour in about 1000 points, at least 15 s");
+            assert_eq!(v["start"], 3600);
+            let ms: Vec<_> = v["series"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["machine"].clone())
+                .collect();
+            assert_eq!(ms, vec![json!("a"), json!("b")], "one signal on every machine");
+            assert_eq!(v["series"][0]["points"], json!([[100, 1.0], [160, 0.0]]));
+            let v = get("machine=a&seconds=604800&end=700000");
+            assert_eq!(v["step"], 605, "7 days in about 1000 points");
+            assert_eq!(v["series"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                v["no_history"],
+                json!([{"machine": "a", "signal": "llm_up"}]),
+                "checks keep no history"
+            );
+            assert_eq!(status(ureq::get(&format!("{on}/history")).call()), 400);
+            assert_eq!(status(ureq::get(&format!("{on}/history?machine=zz")).call()), 404);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

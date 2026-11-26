@@ -1,5 +1,6 @@
 // tasukeai admin page, in Preact + htm (ui/vendor/, no build step); uPlot draws a machine's signals over time.
-// Read-only. It reads the JSON API (the same calls as the CLI and other callers) and keeps nothing on the server.
+// Read-only. It reads the JSON API (the same calls as the CLI and other callers) and keeps nothing on the server;
+// the past of signals comes from GET /history (the metrics server).
 // With an API key on the server, the key typed here is kept in this tab (sessionStorage) only.
 import { h, render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -21,7 +22,7 @@ const MSG = {
     tip_held: "Kept out by hand for every job",
     tip_down: "Its up signal is 0",
     tip_nodata: "Every signal is missing or older than stale_after_seconds",
-    machinesHelp: "Each machine now, from the last collection. The small lines show the time this page has been open (up to an hour; hover for min and max).",
+    machinesHelp: "Each machine now, from the last collection. The small lines show the last hour from the metrics server (signals from HTTP checks: since this page was opened; hover for min and max).",
     jobsHelp: "Which machines can take each job now, and why the others cannot.",
     canTake: "Can take now", nothing: "nothing now", noMachine: "no machine now", couldNotAssess: "could not assess",
     usableOf: "usable", job: "Job", mode: "Mode", order: "Order", usable: "Usable", rejected: "Not usable",
@@ -29,13 +30,17 @@ const MSG = {
     priority: "Priority", freeSlots: "Free slots", energy: "Energy (J)", reasons: "Reasons",
     noLeases: "No leases.", noHolds: "No holds.", noSignals: "No signals yet.", signal: "Signal",
     errorsN: n => `${n} signal(s) could not be collected`, staleAfter: s => `signals older than ${s} s count as stale`,
-    signalsTitle: "Signals over time", signalsHelp: "What this page has read since it was opened (up to an hour); the server keeps no history.",
-    fewPoints: "Not enough points yet.", byJob: "By job", leasesHere: "Leases on this machine", holdsHere: "Holds on this machine",
+    signalsTitle: "Signals over time",
+    byJob: "By job", leasesHere: "Leases on this machine", holdsHere: "Holds on this machine",
     leasesOfJob: "Leases of this job", ago: "old", untilRemoved: "until removed", now: "now",
     in_s: s => `in ${s} s`, in_min: m => `in ${m} min`, in_h: h => `in ${h} h`,
     countFree: "free", countLeased: "leased", countHeld: "held", countDown: "down / no data",
     tiles_machines: "Machines", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "Collection errors",
     unknown: "Unknown",
+    signals: "Signals", range: "Range", allSignals: "every signal",
+    chartHelp: "Drag to zoom in, double-click to zoom out; the legend reads the values under the cursor.",
+    noHistory: "No history in this range.", checkNoHistory: "From an HTTP check: no history.",
+    checksNoHistory: "From HTTP checks, no history",
   },
   ja: {
     g_now: "いま", g_records: "記録",
@@ -48,7 +53,7 @@ const MSG = {
     tip_held: "手ですべての job から外している",
     tip_down: "up の signal が 0",
     tip_nodata: "どの signal も無いか、stale_after_seconds より古い",
-    machinesHelp: "最後の collect の時点の機械ごとの様子。小さな線（sparkline）は、このページを開いてからの値です（最大 1 時間、マウスを乗せると min と max）。",
+    machinesHelp: "最後の collect の時点の機械ごとの様子。小さな線（sparkline）は、metrics server から取った直近 1 時間です（HTTP check の signal は、このページを開いてから。マウスを乗せると min と max）。",
     jobsHelp: "job ごとに、今どの機械が受けられるか、ほかの機械はなぜ受けられないか。",
     canTake: "今受けられる job", nothing: "今はなし", noMachine: "今は使える機械がない", couldNotAssess: "assess できなかった",
     usableOf: "使える", job: "Job", mode: "Mode", order: "Order", usable: "使える", rejected: "使えない",
@@ -56,13 +61,17 @@ const MSG = {
     priority: "Priority", freeSlots: "空き slot", energy: "Energy (J)", reasons: "理由",
     noLeases: "lease はありません。", noHolds: "hold はありません。", noSignals: "signal はまだありません。", signal: "Signal",
     errorsN: n => `${n} 件の signal を collect できなかった`, staleAfter: s => `${s} 秒より古い signal は stale`,
-    signalsTitle: "signal の時系列", signalsHelp: "このページを開いてから読んだ値です（最大 1 時間）。サーバーは履歴を持ちません。",
-    fewPoints: "まだ点が足りません。", byJob: "job ごと", leasesHere: "この機械の lease", holdsHere: "この機械の hold",
+    signalsTitle: "signal の時系列",
+    byJob: "job ごと", leasesHere: "この機械の lease", holdsHere: "この機械の hold",
     leasesOfJob: "この job の lease", ago: "前", untilRemoved: "外すまで", now: "今",
     in_s: s => `${s} 秒後`, in_min: m => `${m} 分後`, in_h: h => `${h} 時間後`,
     countFree: "free", countLeased: "lease 中", countHeld: "hold", countDown: "down / データなし",
     tiles_machines: "機械", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "collect の失敗",
     unknown: "不明",
+    signals: "Signals", range: "範囲", allSignals: "すべての signal",
+    chartHelp: "ドラッグで拡大、ダブルクリックで戻す。凡例に cursor の位置の値が出ます。",
+    noHistory: "この範囲に履歴はありません。", checkNoHistory: "HTTP check の signal なので、履歴はありません。",
+    checksNoHistory: "HTTP check の signal（履歴なし）",
   },
 };
 
@@ -108,6 +117,37 @@ function remember(m) {
       while (pts.length && pts[0][0] < m.now - HISTORY_SECONDS) pts.shift();
     }
   }
+}
+
+// The past from the metrics server (GET /history: the configured queries only), per machine, kept for one range.
+// key "machine|signal" -> [[t, v], ...]. Refreshed every `every` ms; HTTP checks have no history (`none`).
+const RANGES = [["1h", 3600], ["6h", 21600], ["24h", 86400], ["7d", 604800]];
+function useHistory(machines, seconds, every) {
+  const [st, set] = useState({ data: null, none: [], errors: [], at: null });
+  const key = machines.join(",") + "|" + seconds;
+  useEffect(() => {
+    if (!machines.length) return;
+    let alive = true;
+    const go = () => Promise.all(machines.map(m => get(`history?machine=${enc(m)}&seconds=${seconds}`))).then(rs => {
+      if (!alive) return;
+      const data = {}, none = [], errors = [];
+      for (const r of rs) {
+        for (const s of r.series) data[s.machine + "|" + s.signal] = s.points;
+        none.push(...r.no_history);
+        errors.push(...r.errors);
+      }
+      set({ data, none, errors, at: Date.now() });
+    }, e => alive && set(x => ({ ...x, errors: [e.message] })));
+    go();
+    const id = setInterval(go, every);
+    return () => { alive = false; clearInterval(id); };
+  }, [key]);
+  return st;
+}
+let range = Number(storageGet("tasukeai.range")) || 3600;
+function RangePicker({ value, onChange }) {
+  return html`<div class="seg" role="group" aria-label=${t("range")}>${RANGES.map(([label, s]) =>
+    html`<button class=${s === value ? "on" : ""} aria-pressed=${s === value} onClick=${() => { range = s; storageSet("tasukeai.range", s); onChange(s); }}>${label}</button>`)}</div>`;
 }
 
 // ---------- formatting ----------
@@ -202,7 +242,9 @@ function Errors({ d }) {
 
 // ---------- pages ----------
 
-function MachineCard({ d, name }) {
+const sparkPts = (h, m, k) => (h && h[m + "|" + k]) || (history[m] || {})[k];
+
+function MachineCard({ d, name, h }) {
   const s = machineState(d, name);
   const sigs = Object.keys(s.sig).sort();
   return html`<div class="card">
@@ -214,13 +256,14 @@ function MachineCard({ d, name }) {
       const [v, at] = s.sig[k];
       const age = Math.max(0, d.m.now - at);
       return html`<tr class=${age > d.stale ? "stale" : ""} title=${`${age} s ${t("ago")}`}><th>${k}</th>
-        <td><${Spark} pts=${(history[name] || {})[k]} now=${d.m.now} name=${k} /></td><td class="num">${fmtSignal(k, v)}</td></tr>`;
+        <td><${Spark} pts=${sparkPts(h, name, k)} now=${d.m.now} name=${k} /></td><td class="num">${fmtSignal(k, v)}</td></tr>`;
     })}</table>
   </div>`;
 }
 
 function Overview({ d }) {
   const names = machineNames(d);
+  const h = useHistory(names, 3600, 60000).data;
   const states = names.map(n => machineState(d, n).state);
   const n = s => states.filter(x => x === s).length;
   return html`
@@ -233,7 +276,7 @@ function Overview({ d }) {
     </div>
     <h2>${t("machines")}</h2>
     <p class="help">${t("machinesHelp")}</p>
-    ${names.length ? html`<div class="cards">${names.map(nm => html`<${MachineCard} d=${d} name=${nm} />`)}</div>` : html`<p class="empty">${t("noSignals")}</p>`}
+    ${names.length ? html`<div class="cards">${names.map(nm => html`<${MachineCard} d=${d} name=${nm} h=${h} />`)}</div>` : html`<p class="empty">${t("noSignals")}</p>`}
     <${Errors} d=${d} />
     <h2>${t("jobs")}</h2>
     <p class="help">${t("jobsHelp")}</p>
@@ -282,6 +325,7 @@ function JobDetail({ d, name }) {
 
 function Machines({ d }) {
   const names = machineNames(d);
+  const h = useHistory(names, 3600, 60000).data;
   const snap = d.m.snapshot || {};
   const signals = [...new Set(names.flatMap(n => Object.keys(snap[n])))].sort();
   return html`<p class="help">${t("machinesHelp")} ${t("staleAfter", d.stale)}</p>
@@ -292,42 +336,96 @@ function Machines({ d }) {
         if (!v) return html`<td class="num muted">–</td>`;
         const age = Math.max(0, d.m.now - v[1]);
         return html`<td class=${"num" + (age > d.stale ? " stale" : "")} title=${`${age} s ${t("ago")}`}>
-          <${Spark} pts=${(history[n] || {})[s]} now=${d.m.now} name=${s} />${fmtSignal(s, v[0])}<span class="muted"> ${age}s</span></td>`;
+          <${Spark} pts=${sparkPts(h, n, s)} now=${d.m.now} name=${s} />${fmtSignal(s, v[0])}<span class="muted"> ${age}s</span></td>`;
       })}</tr>`)}
     </table></div>`}
     <${Errors} d=${d} />`;
 }
 
-// One signal over the time this page has been open, with uPlot (x: collected at, in the browser's time zone)
-function SignalChart({ machine, name, at }) {
-  const box = useRef(null);
-  const pts = (history[machine] || {})[name] || [];
+// A machine's color follows the machine (its place among every machine, by name), never the series' rank, so a
+// filter or a missing series does not repaint the others. Slots in a fixed order (style.css --s1 … --s8).
+const colorOf = (d, machine) => css(`--s${(machineNames(d).indexOf(machine) % 8) + 1}`);
+const tick = (name, v) => (v == null ? "" : name.endsWith("_bytes") || name.endsWith("_ratio") || Math.abs(v) < 100
+  ? String(Number(v.toPrecision(3))) : Math.round(v).toLocaleString());
+
+// One signal over time with uPlot: one line per series (machines), aligned on the times of the range query
+// (x: local time). Drag to zoom, double-click to zoom out; cursors of every chart move together; the legend under
+// the chart reads the values at the cursor. A refresh keeps a zoom.
+function TimeChart({ name, series, height = 150 }) {
+  const box = useRef(null), plot = useRef(null);
+  const xs = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b);
+  const data = [xs, ...series.map(s => { const m = new Map(s.points); return xs.map(x => (m.has(x) ? scaleSignal(name, m.get(x)) : null)); })];
+  const shape = series.map(s => s.label).join() + "|" + height;
   useEffect(() => {
     if (!box.current || !window.uPlot) return;
-    if (pts.length < 2) { box.current.textContent = t("fewPoints"); return; }
-    box.current.textContent = "";
-    const axis = { stroke: css("--muted"), grid: { stroke: css("--line") }, ticks: { stroke: css("--line") } };
+    const axis = { stroke: css("--muted"), grid: { stroke: css("--line"), width: 1 }, ticks: { show: false } };
     const u = new window.uPlot({
-      width: box.current.clientWidth || 320, height: 130,
-      legend: { show: false },
-      axes: [axis, { ...axis, size: 60 }],
-      series: [{}, { label: name, stroke: css("--accent"), width: 1.6, points: { show: false } }],
-    }, [pts.map(p => p[0]), pts.map(p => scaleSignal(name, p[1]))], box.current);
-    return () => u.destroy();
-  }, [at, machine, name]);
-  const last = pts.length ? pts[pts.length - 1][1] : null;
-  return html`<div class="card"><div class="card-head"><b>${name}</b><span class="muted">${unitOf(name)}</span>
-    <span class="grow"></span><span class="num">${fmtSignal(name, last)}</span></div><div ref=${box} class="chart"></div></div>`;
+      width: box.current.clientWidth || 320, height,
+      cursor: { sync: { key: "tasukeai" }, points: { size: 8 } },
+      legend: { live: true },
+      axes: [axis, { ...axis, size: 52, values: (_, ts) => ts.map(v => tick(name, v)) }],
+      series: [{ value: (_, v) => (v == null ? "–" : new Date(v * 1000).toLocaleString()) },
+        ...series.map(s => ({ label: s.label, stroke: s.color, width: 2, points: { show: false },
+          value: (_, v) => (v == null ? "–" : tick(name, v) + (unitOf(name) ? " " + unitOf(name) : "")) }))],
+    }, data, box.current);
+    plot.current = u;
+    const ro = new ResizeObserver(() => u.setSize({ width: box.current.clientWidth, height }));
+    ro.observe(box.current);
+    return () => { ro.disconnect(); u.destroy(); plot.current = null; };
+  }, [shape]);
+  useEffect(() => {
+    const u = plot.current;
+    if (!u || !xs.length) return;
+    // zoomed in when the shown x range is narrower than the data's: keep it on a refresh
+    const zoomed = u.data[0].length > 1 && (u.scales.x.min > u.data[0][0] + 1 || u.scales.x.max < u.data[0][u.data[0].length - 1] - 1);
+    u.setData(data, !zoomed);
+  });
+  return html`<div ref=${box} class="chart"></div>`;
 }
 
-function MachineDetail({ d, name, at }) {
+function ChartCard({ title, href, name, series, height, note }) {
+  return html`<div class="card chart-card"><div class="card-head">
+      ${href ? html`<a href=${href}><b>${title}</b></a>` : html`<b>${title}</b>`}<span class="muted">${unitOf(name)}</span></div>
+    ${series.some(s => s.points.length > 1) ? html`<${TimeChart} name=${name} series=${series} height=${height} />`
+      : html`<p class="empty small">${note || t("noHistory")}</p>`}</div>`;
+}
+
+// #signals: every signal, each machine a line; #signals/<name>: one signal, larger
+function Signals({ d, id }) {
+  const names = machineNames(d);
+  const [r, setR] = useState(range);
+  const h = useHistory(names, r, r <= 3600 ? 30000 : 120000);
+  if (!h.data) return html`<${RangePicker} value=${r} onChange=${setR} /><p class="muted">${t("loading")}</p>`;
+  const signals = [...new Set(Object.keys(h.data).map(k => k.split("|")[1]))].sort();
+  const seriesOf = s => names.filter(m => h.data[m + "|" + s]).map(m => ({ label: m, color: colorOf(d, m), points: h.data[m + "|" + s] }));
+  const checks = [...new Set(h.none.map(x => x.signal))].sort();
+  return html`
+    <div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("chartHelp")}</span></div>
+    ${id ? html`<${ChartCard} title=${id} name=${id} series=${seriesOf(id)} height=${360} />
+        <p><a href="#signals">← ${t("allSignals")}</a></p>`
+      : html`<div class="cards charts">${signals.map(s => html`<${ChartCard} title=${s} href=${"#signals/" + enc(s)} name=${s} series=${seriesOf(s)} />`)}</div>`}
+    ${checks.length && !id ? html`<p class="help">${t("checksNoHistory")}: ${checks.join(", ")}</p>` : null}
+    ${h.errors.length ? html`<details class="errors"><summary>${t("errorsN", h.errors.length)}</summary><ul>${h.errors.map(e => html`<li>${e}</li>`)}</ul></details>` : null}`;
+}
+
+function MachineCharts({ d, name }) {
+  const [r, setR] = useState(range);
+  const h = useHistory([name], r, r <= 3600 ? 30000 : 120000);
+  const sigs = Object.keys(machineState(d, name).sig).sort();
+  const none = new Set(h.none.map(x => x.signal));
+  return html`<div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("chartHelp")}</span></div>
+    ${!h.data ? html`<p class="muted">${t("loading")}</p>` : html`<div class="cards charts">${sigs.map(s => html`<${ChartCard} title=${s}
+      href=${"#signals/" + enc(s)} name=${s} series=${h.data[name + "|" + s] ? [{ label: name, color: colorOf(d, name), points: h.data[name + "|" + s] }] : []}
+      note=${none.has(s) ? t("checkNoHistory") : t("noHistory")} />`)}</div>`}`;
+}
+
+function MachineDetail({ d, name }) {
   if (!(d.m.snapshot || {})[name]) return html`<p class="empty">${t("unknown")}: ${name}</p>`;
   const s = machineState(d, name);
   return html`
     <p><${Badge} state=${s.state} /> <span class="muted">${t("canTake")}:</span> ${s.can.length ? s.can.map(j => html`<span class="chip ok">${jLink(j)}</span>`) : html`<span class="muted">${t("nothing")}</span>`}</p>
     <h2>${t("signalsTitle")}</h2>
-    <p class="help">${t("signalsHelp")}</p>
-    <div class="cards">${Object.keys(s.sig).sort().map(k => html`<${SignalChart} machine=${name} name=${k} at=${at} />`)}</div>
+    <${MachineCharts} d=${d} name=${name} />
     <h2>${t("byJob")}</h2>
     <${Table} head=${[t("job"), t("mode"), t("reasons")]} empty="" rows=${d.jobs.map(j => {
       const a = d.assess[j.name];
@@ -344,8 +442,8 @@ function MachineDetail({ d, name, at }) {
 
 // ---------- the frame: header, side menu, footer ----------
 
-const NAV = [["g_now", ["overview", "jobs", "machines"]], ["g_records", ["leases", "holds"]]];
-const PAGES = ["overview", "jobs", "machines", "leases", "holds"];
+const NAV = [["g_now", ["overview", "jobs", "machines", "signals"]], ["g_records", ["leases", "holds"]]];
+const PAGES = ["overview", "jobs", "machines", "signals", "leases", "holds"];
 
 function route() {
   const p = location.hash.replace(/^#\/?/, "").split("/");
@@ -395,7 +493,8 @@ function App() {
   if (d) {
     if (r.name === "overview") body = html`<${Overview} d=${d} />`;
     else if (r.name === "jobs") body = r.id ? html`<${JobDetail} d=${d} name=${r.id} />` : html`<${Jobs} d=${d} />`;
-    else if (r.name === "machines") body = r.id ? html`<${MachineDetail} d=${d} name=${r.id} at=${s.at} />` : html`<${Machines} d=${d} />`;
+    else if (r.name === "machines") body = r.id ? html`<${MachineDetail} d=${d} name=${r.id} />` : html`<${Machines} d=${d} />`;
+    else if (r.name === "signals") body = html`<${Signals} d=${d} id=${r.id} key=${r.id || ""} />`;
     else if (r.name === "leases") body = html`<${Table} head=${leaseHead()} rows=${LeaseRows(d, d.leases)} empty=${t("noLeases")} />`;
     else if (r.name === "holds") body = html`<${Table} head=${holdHead()} rows=${HoldRows(d, d.holds)} empty=${t("noHolds")} />`;
   }
@@ -421,4 +520,6 @@ function App() {
     <${Footer} d=${d} />`;
 }
 
-render(html`<${App} />`, document.getElementById("root"));
+const root = document.getElementById("root");
+root.textContent = ""; // the "loading…" shown until this script runs
+render(html`<${App} />`, root);
