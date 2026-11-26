@@ -620,6 +620,33 @@ async fn signal_history(State(app): State<Arc<App>>, Query(q): Query<HistoryQuer
         .into_response()
 }
 
+/// GET /rules: the rules of every machine and job (signal, min, max, because, jobs) and the machines each job can
+/// run on, for drawing thresholds; no URLs, queries or other configuration.
+async fn list_rules(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
+    let machines: serde_json::Map<_, _> = app
+        .cfg
+        .machines
+        .iter()
+        .map(|(n, m)| (n.clone(), json!({"rules": m.rules})))
+        .collect();
+    let jobs: serde_json::Map<_, _> = app
+        .cfg
+        .jobs
+        .iter()
+        .map(|(n, j)| {
+            let on: Vec<&String> = app
+                .cfg
+                .machines
+                .iter()
+                .filter(|(_, m)| m.jobs.contains_key(n))
+                .map(|(k, _)| k)
+                .collect();
+            (n.clone(), json!({"rules": j.rules, "machines": on}))
+        })
+        .collect();
+    Json(json!({"machines": machines, "jobs": jobs}))
+}
+
 async fn list_holds(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     Json(json!(app.leases.lock().unwrap().holds(now())))
 }
@@ -651,6 +678,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/leases/{id}", delete(release_lease))
         .route("/holds", post(add_hold).get(list_holds))
         .route("/history", get(signal_history))
+        .route("/rules", get(list_rules))
         .route("/holds/{id}", delete(end_hold))
         .layer(middleware::from_fn_with_state(app.clone(), require_key))
         .with_state(app)
@@ -886,6 +914,28 @@ endpoint = "llm"
         let app = App::with_key(Config::from_toml(cfg).unwrap(), key.map(String::from)).unwrap();
         tokio::spawn(async move { axum::serve(l, router(app)).await.unwrap() });
         format!("http://{addr}")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_for_thresholds() {
+        let cfg = "[machines.a]\npriority = 1\naccel = \"cuda\"\njobs = { big = 1 }\nendpoints = { llm = \"http://a/v1\" }\n\
+                   rules = [{ signal = \"idle_seconds\", min = 300, because = \"someone is using it\", jobs = [\"big\"] }]\n\
+                   [machines.b]\npriority = 2\naccel = \"cuda\"\n\
+                   [jobs.big]\nmode = \"exclusive\"\nrules = [{ signal = \"vram_free_gb\", min = 10 }]\n";
+        let on = server_with(cfg, None).await;
+        tokio::task::spawn_blocking(move || {
+            let v: serde_json::Value = ureq::get(&format!("{on}/rules")).call().unwrap().into_json().unwrap();
+            assert_eq!(
+                v["machines"]["a"]["rules"],
+                json!([{"signal": "idle_seconds", "min": 300.0, "max": null, "because": "someone is using it", "jobs": ["big"]}])
+            );
+            assert_eq!(v["machines"]["b"]["rules"], json!([]));
+            assert_eq!(v["jobs"]["big"]["rules"][0]["min"], 10.0);
+            assert_eq!(v["jobs"]["big"]["machines"], json!(["a"]), "only where the job has a slot");
+            assert!(!v.to_string().contains("http://a/v1"), "no endpoints or other configuration");
+        })
+        .await
+        .unwrap();
     }
 
     /// A metrics server that answers every range query with two points and records nothing else.

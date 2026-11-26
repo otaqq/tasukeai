@@ -126,3 +126,6 @@ details.errors summary { cursor: pointer; }
 .uplot .u-legend .u-series th { font-weight: normal; color: var(--muted); }
 .uplot .u-legend .u-value { font-variant-numeric: tabular-nums; color: var(--fg); }
 .uplot .u-select { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+ul.ths { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; display: flex; flex-direction: column; gap: 1px; }
+ul.ths li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.th-mark { display: inline-block; width: 14px; border-top: 2px dashed var(--bad); transform: translateY(-3px); }

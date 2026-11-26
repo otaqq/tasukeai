@@ -41,6 +41,7 @@ const MSG = {
     chartHelp: "Drag to zoom in, double-click to zoom out; the legend reads the values under the cursor.",
     noHistory: "No history in this range.", checkNoHistory: "From an HTTP check: no history.",
     checksNoHistory: "From HTTP checks, no history",
+    stripHelp: "Dashed lines: the bounds of the rules on this machine (its own and its jobs'), the failing side shaded; the red bar under a chart: when the signal failed one of them.",
   },
   ja: {
     g_now: "いま", g_records: "記録",
@@ -72,6 +73,7 @@ const MSG = {
     chartHelp: "ドラッグで拡大、ダブルクリックで戻す。凡例に cursor の位置の値が出ます。",
     noHistory: "この範囲に履歴はありません。", checkNoHistory: "HTTP check の signal なので、履歴はありません。",
     checksNoHistory: "HTTP check の signal（履歴なし）",
+    stripHelp: "破線: この機械にかかる rule（機械のものと、その job のもの）のしきい値。落ちる側を薄く塗っています。グラフの下の赤い帯: そのどれかに落ちていた時間。",
   },
 };
 
@@ -94,13 +96,16 @@ async function get(path) {
   return r.json();
 }
 
+let rules = null;
 async function loadAll() {
   const [jobs, machines, leases, holds] = await Promise.all([get("jobs"), get("machines"), get("leases"), get("holds")]);
   const assess = {};
   await Promise.all(jobs.jobs.map(j => get("assess?job=" + encodeURIComponent(j.name))
     .then(a => { assess[j.name] = a; }, () => { assess[j.name] = null; })));
   remember(machines);
-  return { jobs: jobs.jobs, stale: jobs.stale_after_seconds, m: machines, leases: leases || [], holds: holds || [], assess };
+  // the rules change only with the configuration (a restart): read once
+  rules ||= await get("rules").catch(() => null);
+  return { jobs: jobs.jobs, stale: jobs.stale_after_seconds, m: machines, leases: leases || [], holds: holds || [], assess, rules };
 }
 
 // History for the lines, kept in this tab only: machine -> signal -> [[collected at, value], ...], one point per
@@ -160,6 +165,7 @@ function fmtSignal(name, v) {
   if (name.endsWith("_ratio")) return (v * 100 < 10 ? (v * 100).toFixed(1) : Math.round(v * 100)) + " %";
   return fmt(v);
 }
+function unscaleSignal(name, v) { return name.endsWith("_bytes") ? v * 2 ** 30 : name.endsWith("_ratio") ? v / 100 : v; }
 function scaleSignal(name, v) { return name.endsWith("_bytes") ? v / 2 ** 30 : name.endsWith("_ratio") ? v * 100 : v; }
 function unitOf(name) { return name.endsWith("_bytes") ? "GiB" : name.endsWith("_ratio") ? "%" : ""; }
 
@@ -348,20 +354,93 @@ const colorOf = (d, machine) => css(`--s${(machineNames(d).indexOf(machine) % 8)
 const tick = (name, v) => (v == null ? "" : name.endsWith("_bytes") || name.endsWith("_ratio") || Math.abs(v) < 100
   ? String(Number(v.toPrecision(3))) : Math.round(v).toLocaleString());
 
+// The bounds of the rules on a signal, for one machine (its own rules and those of the jobs it has a slot for) or
+// every machine (machine === null). Equal bounds are merged, with the jobs they count for.
+// -> [{ kind: "min" | "max", v (raw), machine (null for a job's rule), jobs: [names] (null: every job), because }]
+function thresholdsFor(d, signal, machine) {
+  if (!d.rules) return [];
+  const out = new Map();
+  const add = (kind, v, m, jobs, because) => {
+    const k = [kind, v, m, because].join("|");
+    const o = out.get(k);
+    if (!o) out.set(k, { kind, v, machine: m, jobs: jobs && [...jobs], because });
+    else if (o.jobs && jobs) o.jobs = [...new Set([...o.jobs, ...jobs])];
+    else o.jobs = null;
+  };
+  for (const [m, mr] of Object.entries(d.rules.machines)) {
+    if (machine && m !== machine) continue;
+    for (const r of mr.rules) if (r.signal === signal) {
+      if (r.min != null) add("min", r.min, m, r.jobs, r.because);
+      if (r.max != null) add("max", r.max, m, r.jobs, r.because);
+    }
+  }
+  for (const [j, jr] of Object.entries(d.rules.jobs)) {
+    if (machine && !jr.machines.includes(machine)) continue;
+    for (const r of jr.rules) if (r.signal === signal) {
+      if (r.min != null) add("min", r.min, null, [j], r.because);
+      if (r.max != null) add("max", r.max, null, [j], r.because);
+    }
+  }
+  return [...out.values()].sort((a, b) => a.v - b.v);
+}
+const fails = (th, raw) => (th.kind === "min" ? raw < th.v : raw > th.v);
+
+// The rule bounds on a chart: the side that fails a rule lightly shaded, the bound a dashed line with its value; with
+// `strip`, a thin bar under the plot where the (single) series failed any of them.
+function drawThresholds(u, name, ths, strip) {
+  const { ctx, bbox } = u, px = window.uPlot.pxRatio || 1, bad = css("--bad");
+  ctx.save();
+  ctx.beginPath(); ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height); ctx.clip();
+  for (const th of ths) {
+    const y = u.valToPos(scaleSignal(name, th.v), "y", true);
+    ctx.globalAlpha = 0.07; ctx.fillStyle = bad;
+    if (th.kind === "max") ctx.fillRect(bbox.left, bbox.top, bbox.width, y - bbox.top);
+    else ctx.fillRect(bbox.left, y, bbox.width, bbox.top + bbox.height - y);
+    ctx.globalAlpha = 0.8; ctx.strokeStyle = bad; ctx.lineWidth = px; ctx.setLineDash([4 * px, 4 * px]);
+    ctx.beginPath(); ctx.moveTo(bbox.left, y); ctx.lineTo(bbox.left + bbox.width, y); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = css("--muted"); ctx.font = `${11 * px}px system-ui, sans-serif`; ctx.textAlign = "right";
+    // on the failing side of the line, unless that would leave the plot
+    let ly = y + (th.kind === "max" ? -4 : 13) * px;
+    if (ly - 11 * px < bbox.top) ly = y + 13 * px;
+    else if (ly > bbox.top + bbox.height - 2 * px) ly = y - 4 * px;
+    ctx.fillText(`${th.kind === "min" ? "≥" : "≤"} ${fmtSignal(name, th.v)}`, bbox.left + bbox.width - 4 * px, ly);
+  }
+  if (strip && u.data[1]) {
+    const xs = u.data[0], ys = u.data[1], h = 4 * px;
+    ctx.fillStyle = bad; ctx.setLineDash([]);
+    for (let i = 0; i < xs.length; i++) {
+      const v = ys[i];
+      if (v == null || !ths.some(th => fails(th, unscaleSignal(name, v)))) continue;
+      const x0 = u.valToPos(xs[i], "x", true), x1 = i + 1 < xs.length ? u.valToPos(xs[i + 1], "x", true) : x0 + px;
+      ctx.fillRect(x0, bbox.top + bbox.height - h, Math.max(px, x1 - x0), h);
+    }
+  }
+  ctx.restore();
+}
+
 // One signal over time with uPlot: one line per series (machines), aligned on the times of the range query
 // (x: local time). Drag to zoom, double-click to zoom out; cursors of every chart move together; the legend under
 // the chart reads the values at the cursor. A refresh keeps a zoom.
-function TimeChart({ name, series, height = 150 }) {
+function TimeChart({ name, series, height = 150, ths = [], strip = false }) {
   const box = useRef(null), plot = useRef(null);
   const xs = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b);
   const data = [xs, ...series.map(s => { const m = new Map(s.points); return xs.map(x => (m.has(x) ? scaleSignal(name, m.get(x)) : null)); })];
-  const shape = series.map(s => s.label).join() + "|" + height;
+  const shape = series.map(s => s.label).join() + "|" + height + "|" + JSON.stringify(ths) + strip;
   useEffect(() => {
     if (!box.current || !window.uPlot) return;
     const axis = { stroke: css("--muted"), grid: { stroke: css("--line"), width: 1 }, ticks: { show: false } };
     const u = new window.uPlot({
       width: box.current.clientWidth || 320, height,
       cursor: { sync: { key: "tasukeai" }, points: { size: 8 } },
+      // the bounds stay in view, so a line far from the data is still drawn
+      scales: { y: { range: (_, lo, hi) => {
+        const vs = [lo, hi, ...ths.map(th => scaleSignal(name, th.v))].filter(Number.isFinite);
+        let a = Math.min(...vs), b = Math.max(...vs);
+        if (a === b) { a -= 1; b += 1; }
+        const pad = (b - a) * 0.08;
+        return [a - pad, b + pad];
+      } } },
+      hooks: { draw: [u => ths.length && drawThresholds(u, name, ths, strip)] },
       legend: { live: true },
       axes: [axis, { ...axis, size: 52, values: (_, ts) => ts.map(v => tick(name, v)) }],
       series: [{ value: (_, v) => (v == null ? "–" : new Date(v * 1000).toLocaleString()) },
@@ -383,11 +462,13 @@ function TimeChart({ name, series, height = 150 }) {
   return html`<div ref=${box} class="chart"></div>`;
 }
 
-function ChartCard({ title, href, name, series, height, note }) {
+function ChartCard({ title, href, name, series, height, note, ths = [], strip = false }) {
   return html`<div class="card chart-card"><div class="card-head">
       ${href ? html`<a href=${href}><b>${title}</b></a>` : html`<b>${title}</b>`}<span class="muted">${unitOf(name)}</span></div>
-    ${series.some(s => s.points.length > 1) ? html`<${TimeChart} name=${name} series=${series} height=${height} />`
-      : html`<p class="empty small">${note || t("noHistory")}</p>`}</div>`;
+    ${series.some(s => s.points.length > 1) ? html`<${TimeChart} name=${name} series=${series} height=${height} ths=${ths} strip=${strip} />`
+      : html`<p class="empty small">${note || t("noHistory")}</p>`}
+    ${ths.length ? html`<ul class="ths">${ths.map(th => html`<li><span class="th-mark"></span><b>${th.kind === "min" ? "≥" : "≤"} ${fmtSignal(name, th.v)}</b>
+      <span class="muted">${th.jobs ? th.jobs.join(", ") : t("everyJob")}${th.machine ? " · " + th.machine : ""}</span>${th.because ? html` <span>${th.because}</span>` : null}</li>`)}</ul>` : null}</div>`;
 }
 
 // #signals: every signal, each machine a line; #signals/<name>: one signal, larger
@@ -401,9 +482,9 @@ function Signals({ d, id }) {
   const checks = [...new Set(h.none.map(x => x.signal))].sort();
   return html`
     <div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("chartHelp")}</span></div>
-    ${id ? html`<${ChartCard} title=${id} name=${id} series=${seriesOf(id)} height=${360} />
+    ${id ? html`<${ChartCard} title=${id} name=${id} series=${seriesOf(id)} height=${360} ths=${thresholdsFor(d, id, null)} />
         <p><a href="#signals">← ${t("allSignals")}</a></p>`
-      : html`<div class="cards charts">${signals.map(s => html`<${ChartCard} title=${s} href=${"#signals/" + enc(s)} name=${s} series=${seriesOf(s)} />`)}</div>`}
+      : html`<div class="cards charts">${signals.map(s => html`<${ChartCard} title=${s} href=${"#signals/" + enc(s)} name=${s} series=${seriesOf(s)} ths=${thresholdsFor(d, s, null)} />`)}</div>`}
     ${checks.length && !id ? html`<p class="help">${t("checksNoHistory")}: ${checks.join(", ")}</p>` : null}
     ${h.errors.length ? html`<details class="errors"><summary>${t("errorsN", h.errors.length)}</summary><ul>${h.errors.map(e => html`<li>${e}</li>`)}</ul></details>` : null}`;
 }
@@ -416,7 +497,8 @@ function MachineCharts({ d, name }) {
   return html`<div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("chartHelp")}</span></div>
     ${!h.data ? html`<p class="muted">${t("loading")}</p>` : html`<div class="cards charts">${sigs.map(s => html`<${ChartCard} title=${s}
       href=${"#signals/" + enc(s)} name=${s} series=${h.data[name + "|" + s] ? [{ label: name, color: colorOf(d, name), points: h.data[name + "|" + s] }] : []}
-      note=${none.has(s) ? t("checkNoHistory") : t("noHistory")} />`)}</div>`}`;
+      note=${none.has(s) ? t("checkNoHistory") : t("noHistory")} ths=${thresholdsFor(d, s, name)} strip=${true} />`)}</div>`}
+    <p class="help">${t("stripHelp")}</p>`;
 }
 
 function MachineDetail({ d, name }) {

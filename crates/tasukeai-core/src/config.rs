@@ -40,7 +40,7 @@ pub enum Order {
 }
 
 /// A rule a machine must pass: a signal compared with a bound. A missing or stale signal fails the rule.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
 pub struct Rule {
     pub signal: String,
     #[serde(default)]

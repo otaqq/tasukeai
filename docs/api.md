@@ -24,7 +24,7 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 |---|---|
 | `GET /health` | `ok` |
 | `GET /machines` | every machine's signals (`snapshot`: signal → `[value, collected at]`), what could not be collected (`errors`) and the server's clock (`now`) |
-| `GET /jobs` | the job names and modes, and `stale_after_seconds` (no rules, URLs or other configuration) |
+| `GET /jobs` | the job names and modes, and `stale_after_seconds` (no rules, URLs or other configuration; the rules are `/rules`) |
 | `GET /ui` | the admin page, with `[ui] enabled` ([configuration.md](configuration.md#admin-page)); 404 otherwise |
 | `GET /assess?job=<kind>` | usable machines in order, reasons for the others (no lease); takes rules of the caller like `/rank` |
 | `POST /pick?job=<kind>` | `exclusive`: `{machine, lease, assessment}`; 409 with the reasons when none is free |
@@ -35,6 +35,7 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 | `DELETE /leases/<id>` | give the machine back |
 | `POST /holds` | keep a machine out by hand: `{"machine", "job"?, "minutes"?, "note"?}`; 201 with the hold |
 | `GET /holds` | the holds that have not run out |
+| `GET /rules` | every machine's and job's rules (`signal`, `min`, `max`, `because`, `jobs`) and the machines each job has a slot on, for drawing thresholds; no URLs, queries or other configuration |
 | `GET /history?machine=<m>&signal=<s>&seconds=N[&end=T]` | the past of signals (one machine's, one signal on every machine, or one of one) from the metrics server: `{start, end, step, series: [{machine, signal, points: [[t, v], ...]}], no_history, errors}`; below |
 | `DELETE /holds/<id>` | end a hold |
 
