@@ -1,0 +1,424 @@
+// tasukeai admin page, in Preact + htm (ui/vendor/, no build step); uPlot draws a machine's signals over time.
+// Read-only. It reads the JSON API (the same calls as the CLI and other callers) and keeps nothing on the server.
+// With an API key on the server, the key typed here is kept in this tab (sessionStorage) only.
+import { h, render } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import htm from "htm";
+
+const html = htm.bind(h);
+
+// ---------- words (English and Japanese; the browser's language, or the one chosen in the header) ----------
+
+const MSG = {
+  en: {
+    g_now: "Now", g_records: "Records",
+    overview: "Overview", jobs: "Jobs", machines: "Machines", leases: "Leases", holds: "Holds",
+    refresh: "refresh every 5 s", lang: "Language", updated: "updated", loading: "loading…",
+    keyNeeded: "This server needs an API key. It is kept in this tab only.", keyPlaceholder: "API key", use: "Use",
+    st_free: "free", st_leased: "leased", st_held: "held", st_down: "down", st_nodata: "no data",
+    tip_free: "No lease and no hold: it takes work when a job's rules pass",
+    tip_leased: "Lent out: a lease of a job holds it (a whole machine for exclusive, a slot for spread)",
+    tip_held: "Kept out by hand for every job",
+    tip_down: "Its up signal is 0",
+    tip_nodata: "Every signal is missing or older than stale_after_seconds",
+    machinesHelp: "Each machine now, from the last collection. The small lines show the time this page has been open (up to an hour; hover for min and max).",
+    jobsHelp: "Which machines can take each job now, and why the others cannot.",
+    canTake: "Can take now", nothing: "nothing now", noMachine: "no machine now", couldNotAssess: "could not assess",
+    usableOf: "usable", job: "Job", mode: "Mode", order: "Order", usable: "Usable", rejected: "Not usable",
+    machine: "Machine", ends: "Ends", endpoint: "Endpoint", id: "ID", note: "Note", everyJob: "every job",
+    priority: "Priority", freeSlots: "Free slots", energy: "Energy (J)", reasons: "Reasons",
+    noLeases: "No leases.", noHolds: "No holds.", noSignals: "No signals yet.", signal: "Signal",
+    errorsN: n => `${n} signal(s) could not be collected`, staleAfter: s => `signals older than ${s} s count as stale`,
+    signalsTitle: "Signals over time", signalsHelp: "What this page has read since it was opened (up to an hour); the server keeps no history.",
+    fewPoints: "Not enough points yet.", byJob: "By job", leasesHere: "Leases on this machine", holdsHere: "Holds on this machine",
+    leasesOfJob: "Leases of this job", ago: "old", untilRemoved: "until removed", now: "now",
+    in_s: s => `in ${s} s`, in_min: m => `in ${m} min`, in_h: h => `in ${h} h`,
+    countFree: "free", countLeased: "leased", countHeld: "held", countDown: "down / no data",
+    tiles_machines: "Machines", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "Collection errors",
+    unknown: "Unknown",
+  },
+  ja: {
+    g_now: "いま", g_records: "記録",
+    overview: "概要", jobs: "Jobs", machines: "Machines", leases: "Leases", holds: "Holds",
+    refresh: "5 秒ごとに更新", lang: "言語", updated: "更新", loading: "読み込み中…",
+    keyNeeded: "このサーバーには API key が要ります。このタブの中だけに保存します。", keyPlaceholder: "API key", use: "使う",
+    st_free: "free", st_leased: "lease 中", st_held: "hold", st_down: "down", st_nodata: "データなし",
+    tip_free: "lease も hold もない。job の rule が通れば仕事を受ける",
+    tip_leased: "貸出中: job の lease が持っている（exclusive は機械ごと、spread は slot 1 つ）",
+    tip_held: "手ですべての job から外している",
+    tip_down: "up の signal が 0",
+    tip_nodata: "どの signal も無いか、stale_after_seconds より古い",
+    machinesHelp: "最後の collect の時点の機械ごとの様子。小さな線（sparkline）は、このページを開いてからの値です（最大 1 時間、マウスを乗せると min と max）。",
+    jobsHelp: "job ごとに、今どの機械が受けられるか、ほかの機械はなぜ受けられないか。",
+    canTake: "今受けられる job", nothing: "今はなし", noMachine: "今は使える機械がない", couldNotAssess: "assess できなかった",
+    usableOf: "使える", job: "Job", mode: "Mode", order: "Order", usable: "使える", rejected: "使えない",
+    machine: "機械", ends: "終わり", endpoint: "Endpoint", id: "ID", note: "メモ", everyJob: "すべての job",
+    priority: "Priority", freeSlots: "空き slot", energy: "Energy (J)", reasons: "理由",
+    noLeases: "lease はありません。", noHolds: "hold はありません。", noSignals: "signal はまだありません。", signal: "Signal",
+    errorsN: n => `${n} 件の signal を collect できなかった`, staleAfter: s => `${s} 秒より古い signal は stale`,
+    signalsTitle: "signal の時系列", signalsHelp: "このページを開いてから読んだ値です（最大 1 時間）。サーバーは履歴を持ちません。",
+    fewPoints: "まだ点が足りません。", byJob: "job ごと", leasesHere: "この機械の lease", holdsHere: "この機械の hold",
+    leasesOfJob: "この job の lease", ago: "前", untilRemoved: "外すまで", now: "今",
+    in_s: s => `${s} 秒後`, in_min: m => `${m} 分後`, in_h: h => `${h} 時間後`,
+    countFree: "free", countLeased: "lease 中", countHeld: "hold", countDown: "down / データなし",
+    tiles_machines: "機械", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "collect の失敗",
+    unknown: "不明",
+  },
+};
+
+function storageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* no storage: kept until the tab closes */ } }
+let lang = storageGet("tasukeai.lang") || ((navigator.language || "").startsWith("ja") ? "ja" : "en");
+const t = (k, ...a) => { const m = MSG[lang][k] ?? MSG.en[k] ?? k; return typeof m === "function" ? m(...a) : m; };
+
+// ---------- the API ----------
+
+const KEY = "tasukeai-api-key";
+let typed = ""; // the key when the browser keeps no session storage
+function key() { try { return sessionStorage.getItem(KEY) || typed; } catch { return typed; } }
+
+async function get(path) {
+  const headers = key() ? { Authorization: "Bearer " + key() } : {};
+  const r = await fetch(path, { headers });
+  if (r.status === 401) throw Object.assign(new Error("API key needed"), { auth: true });
+  if (!r.ok) throw new Error(path + ": " + r.status);
+  return r.json();
+}
+
+async function loadAll() {
+  const [jobs, machines, leases, holds] = await Promise.all([get("jobs"), get("machines"), get("leases"), get("holds")]);
+  const assess = {};
+  await Promise.all(jobs.jobs.map(j => get("assess?job=" + encodeURIComponent(j.name))
+    .then(a => { assess[j.name] = a; }, () => { assess[j.name] = null; })));
+  remember(machines);
+  return { jobs: jobs.jobs, stale: jobs.stale_after_seconds, m: machines, leases: leases || [], holds: holds || [], assess };
+}
+
+// History for the lines, kept in this tab only: machine -> signal -> [[collected at, value], ...], one point per
+// collection (the same collected-at is not added twice), the last HISTORY_SECONDS only. About 50 bytes a point:
+// 75 signals x 240 points (one hour, collected every 15 s) is about 1 MB.
+const HISTORY_SECONDS = 3600;
+const history = {};
+function remember(m) {
+  for (const [machine, signals] of Object.entries(m.snapshot || {})) {
+    const hm = (history[machine] ||= {});
+    for (const [signal, [value, at]] of Object.entries(signals)) {
+      const pts = (hm[signal] ||= []);
+      if (!pts.length || pts[pts.length - 1][0] !== at) pts.push([at, value]);
+      while (pts.length && pts[0][0] < m.now - HISTORY_SECONDS) pts.shift();
+    }
+  }
+}
+
+// ---------- formatting ----------
+
+const fmt = v => (v == null ? "–" : Number.isInteger(v) ? String(v) : v.toFixed(2));
+// a signal's value in its unit, read from its name (…_bytes, …_ratio); others as they are
+function fmtSignal(name, v) {
+  if (v == null) return "–";
+  if (name.endsWith("_bytes")) return (v / 2 ** 30).toFixed(1) + " GiB";
+  if (name.endsWith("_ratio")) return (v * 100 < 10 ? (v * 100).toFixed(1) : Math.round(v * 100)) + " %";
+  return fmt(v);
+}
+function scaleSignal(name, v) { return name.endsWith("_bytes") ? v / 2 ** 30 : name.endsWith("_ratio") ? v * 100 : v; }
+function unitOf(name) { return name.endsWith("_bytes") ? "GiB" : name.endsWith("_ratio") ? "%" : ""; }
+
+function when(until, now) {
+  if (until == null) return t("untilRemoved");
+  const s = until - now;
+  if (s <= 0) return t("now");
+  if (s < 120) return t("in_s", s);
+  if (s < 7200) return t("in_min", Math.round(s / 60));
+  return t("in_h", (s / 3600).toFixed(1));
+}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || undefined;
+const enc = encodeURIComponent;
+
+// ---------- what each machine is doing ----------
+
+function machineNames(d) { return Object.keys(d.m.snapshot || {}).sort(); }
+
+// free, leased, held (for every job), down (up = 0) or nodata (no fresh signal); first match wins
+function machineState(d, name) {
+  const sig = (d.m.snapshot || {})[name] || {};
+  const leases = d.leases.filter(l => l.machine === name);
+  const holds = d.holds.filter(x => x.machine === name);
+  const fresh = Object.values(sig).filter(([, at]) => d.m.now - at <= d.stale);
+  let state = "free";
+  if (holds.some(x => !x.job)) state = "held";
+  else if (sig.up && sig.up[0] === 0) state = "down";
+  else if (!fresh.length) state = "nodata";
+  else if (leases.length) state = "leased";
+  const can = d.jobs.filter(j => d.assess[j.name]?.usable.some(u => u.machine === name)).map(j => j.name);
+  return { state, leases, holds, can, sig };
+}
+
+function Badge({ state }) {
+  return html`<span class=${"badge st-" + state} title=${t("tip_" + state)}>${t("st_" + state)}</span>`;
+}
+
+// ---------- small parts ----------
+
+const SVG = "http://www.w3.org/2000/svg";
+// A line over the points kept (up to the last hour), scaled to their minimum and maximum; with fewer than 2, nothing.
+function Spark({ pts, now, name }) {
+  if (!pts || pts.length < 2) return html`<span class="spark"></span>`;
+  const w = 80, hh = 18, values = pts.map(p => p[1]);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  // across the points there are (since the page was opened, up to an hour), not a fixed hour
+  const t0 = pts[0][0], span = Math.max(1, now - t0);
+  const x = at => (w * (at - t0)) / span;
+  const y = v => (hi === lo ? hh / 2 : hh - 1 - ((hh - 2) * (v - lo)) / (hi - lo));
+  const mins = Math.round((now - t0) / 60);
+  return h("svg", { class: "spark", viewBox: `0 0 ${w} ${hh}`, width: w, height: hh, xmlns: SVG },
+    h("polyline", { points: pts.map(([at, v]) => `${x(at).toFixed(1)},${y(v).toFixed(1)}`).join(" ") }),
+    h("title", null, `${mins} min: min ${fmtSignal(name, lo)}, max ${fmtSignal(name, hi)}, now ${fmtSignal(name, values[values.length - 1])}`));
+}
+
+function Table({ head, rows, empty }) {
+  if (!rows.length) return html`<p class="empty">${empty}</p>`;
+  return html`<div class="scroll"><table><tr>${head.map(x => html`<th>${x}</th>`)}</tr>${rows}</table></div>`;
+}
+
+const mLink = name => html`<a href=${"#machines/" + enc(name)}>${name}</a>`;
+const jLink = name => html`<a href=${"#jobs/" + enc(name)}>${name}</a>`;
+
+function LeaseRows(d, leases) {
+  return leases.map(l => html`<tr><td>${mLink(l.machine)}</td><td>${jLink(l.job)}</td><td>${when(l.until, d.m.now)}</td>
+    <td>${l.endpoint || ""}</td><td class="muted">${l.id}</td></tr>`);
+}
+function HoldRows(d, holds) {
+  return holds.map(x => html`<tr><td>${mLink(x.machine)}</td><td>${x.job ? jLink(x.job) : t("everyJob")}</td>
+    <td>${when(x.until, d.m.now)}</td><td>${x.note || ""}</td><td class="muted">${x.id}</td></tr>`);
+}
+const leaseHead = () => [t("machine"), t("job"), t("ends"), t("endpoint"), t("id")];
+const holdHead = () => [t("machine"), t("job"), t("ends"), t("note"), t("id")];
+
+function Errors({ d }) {
+  const errors = d.m.errors || [];
+  if (!errors.length) return null;
+  return html`<details class="errors"><summary>${t("errorsN", errors.length)}</summary><ul>${errors.map(e => html`<li>${e}</li>`)}</ul></details>`;
+}
+
+// ---------- pages ----------
+
+function MachineCard({ d, name }) {
+  const s = machineState(d, name);
+  const sigs = Object.keys(s.sig).sort();
+  return html`<div class="card">
+    <div class="card-head"><a href=${"#machines/" + enc(name)}><b>${name}</b></a> <${Badge} state=${s.state} /></div>
+    ${s.leases.length ? html`<div class="small">${t("leases")}: ${s.leases.map(l => html`<span class="chip lease">${l.job}</span>`)}</div>` : null}
+    ${s.holds.length ? html`<div class="small">${t("holds")}: ${s.holds.map(x => html`<span class="chip held" title=${x.note || ""}>${x.job || t("everyJob")}</span>`)}</div>` : null}
+    <div class="small">${t("canTake")}: ${s.can.length ? s.can.map(j => html`<span class="chip ok">${j}</span>`) : html`<span class="muted">${t("nothing")}</span>`}</div>
+    <table class="sigs">${sigs.map(k => {
+      const [v, at] = s.sig[k];
+      const age = Math.max(0, d.m.now - at);
+      return html`<tr class=${age > d.stale ? "stale" : ""} title=${`${age} s ${t("ago")}`}><th>${k}</th>
+        <td><${Spark} pts=${(history[name] || {})[k]} now=${d.m.now} name=${k} /></td><td class="num">${fmtSignal(k, v)}</td></tr>`;
+    })}</table>
+  </div>`;
+}
+
+function Overview({ d }) {
+  const names = machineNames(d);
+  const states = names.map(n => machineState(d, n).state);
+  const n = s => states.filter(x => x === s).length;
+  return html`
+    <div class="tiles">
+      <div class="tile"><div class="tile-n">${names.length}</div><div class="muted">${t("tiles_machines")}</div>
+        <div class="small"><span class="dot st-free"></span>${n("free")} <span class="dot st-leased"></span>${n("leased")} <span class="dot st-held"></span>${n("held")} <span class="dot st-down"></span>${n("down") + n("nodata")}</div></div>
+      <div class="tile"><a href="#leases"><div class="tile-n">${d.leases.length}</div></a><div class="muted">${t("tiles_leases")}</div></div>
+      <div class="tile"><a href="#holds"><div class="tile-n">${d.holds.length}</div></a><div class="muted">${t("tiles_holds")}</div></div>
+      <div class="tile"><div class=${"tile-n" + ((d.m.errors || []).length ? " warn" : "")}>${(d.m.errors || []).length}</div><div class="muted">${t("tiles_errors")}</div></div>
+    </div>
+    <h2>${t("machines")}</h2>
+    <p class="help">${t("machinesHelp")}</p>
+    ${names.length ? html`<div class="cards">${names.map(nm => html`<${MachineCard} d=${d} name=${nm} />`)}</div>` : html`<p class="empty">${t("noSignals")}</p>`}
+    <${Errors} d=${d} />
+    <h2>${t("jobs")}</h2>
+    <p class="help">${t("jobsHelp")}</p>
+    <${Table} head=${[t("job"), t("mode"), t("usable"), t("rejected")]} empty="" rows=${d.jobs.map(j => {
+      const a = d.assess[j.name];
+      return html`<tr><td>${jLink(j.name)}</td><td class="muted">${j.mode}</td>
+        <td>${!a ? html`<span class="muted">${t("couldNotAssess")}</span>` : a.usable.length ? a.usable.map(u => html`<span class="chip ok">${u.machine}</span>`) : html`<span class="chip bad">${t("noMachine")}</span>`}</td>
+        <td class="num">${a ? a.rejected.length : "–"}</td></tr>`;
+    })} />`;
+}
+
+function JobCard({ d, j }) {
+  const a = d.assess[j.name];
+  return html`<div class="card wide">
+    <div class="card-head"><a href=${"#jobs/" + enc(j.name)}><b>${j.name}</b></a> <span class="muted">${j.mode}${a ? " · " + a.order : ""}</span></div>
+    ${!a ? html`<p class="reason">${t("couldNotAssess")}</p>` : html`
+      <div>${a.usable.map(c => html`<span class="chip ok">${c.machine}${j.mode === "rank" ? "" : ` (${c.free_slots})`}</span>`)}
+        ${a.usable.length ? null : html`<span class="chip bad">${t("noMachine")}</span>`}</div>
+      ${a.rejected.map(r => html`<p class="reason"><b>${r.machine}</b>: ${r.reasons.join("; ")}</p>`)}`}
+  </div>`;
+}
+
+function Jobs({ d }) {
+  return html`<p class="help">${t("jobsHelp")}</p>
+    <div class="cards">${d.jobs.map(j => html`<${JobCard} d=${d} j=${j} />`)}</div>`;
+}
+
+function JobDetail({ d, name }) {
+  const j = d.jobs.find(x => x.name === name);
+  if (!j) return html`<p class="empty">${t("unknown")}: ${name}</p>`;
+  const a = d.assess[name];
+  const leases = d.leases.filter(l => l.job === name);
+  return html`
+    <p><span class="muted">${t("mode")}</span> ${j.mode} · <span class="muted">${t("order")}</span> ${a ? a.order : "–"}</p>
+    ${!a ? html`<p class="reason">${t("couldNotAssess")}</p>` : html`
+      <h2>${t("usable")}</h2>
+      <${Table} head=${[t("machine"), t("priority"), t("freeSlots"), t("energy"), t("endpoint")]} empty=${t("noMachine")}
+        rows=${a.usable.map(u => html`<tr><td>${mLink(u.machine)}</td><td class="num">${u.priority ?? "–"}</td>
+          <td class="num">${j.mode === "rank" ? "–" : u.free_slots}</td><td class="num">${u.energy_j != null ? Math.round(u.energy_j) : "–"}</td><td>${u.endpoint || ""}</td></tr>`)} />
+      <h2>${t("rejected")}</h2>
+      <${Table} head=${[t("machine"), t("reasons")]} empty="–"
+        rows=${a.rejected.map(r => html`<tr><td>${mLink(r.machine)}</td><td class="wrap">${r.reasons.map(x => html`<div>${x}</div>`)}</td></tr>`)} />`}
+    <h2>${t("leasesOfJob")}</h2>
+    <${Table} head=${leaseHead()} rows=${LeaseRows(d, leases)} empty=${t("noLeases")} />`;
+}
+
+function Machines({ d }) {
+  const names = machineNames(d);
+  const snap = d.m.snapshot || {};
+  const signals = [...new Set(names.flatMap(n => Object.keys(snap[n])))].sort();
+  return html`<p class="help">${t("machinesHelp")} ${t("staleAfter", d.stale)}</p>
+    ${!names.length ? html`<p class="empty">${t("noSignals")}</p>` : html`<div class="scroll"><table>
+      <tr><th>${t("signal")}</th>${names.map(n => html`<th>${mLink(n)} <${Badge} state=${machineState(d, n).state} /></th>`)}</tr>
+      ${signals.map(s => html`<tr><th>${s}</th>${names.map(n => {
+        const v = snap[n][s];
+        if (!v) return html`<td class="num muted">–</td>`;
+        const age = Math.max(0, d.m.now - v[1]);
+        return html`<td class=${"num" + (age > d.stale ? " stale" : "")} title=${`${age} s ${t("ago")}`}>
+          <${Spark} pts=${(history[n] || {})[s]} now=${d.m.now} name=${s} />${fmtSignal(s, v[0])}<span class="muted"> ${age}s</span></td>`;
+      })}</tr>`)}
+    </table></div>`}
+    <${Errors} d=${d} />`;
+}
+
+// One signal over the time this page has been open, with uPlot (x: collected at, in the browser's time zone)
+function SignalChart({ machine, name, at }) {
+  const box = useRef(null);
+  const pts = (history[machine] || {})[name] || [];
+  useEffect(() => {
+    if (!box.current || !window.uPlot) return;
+    if (pts.length < 2) { box.current.textContent = t("fewPoints"); return; }
+    box.current.textContent = "";
+    const axis = { stroke: css("--muted"), grid: { stroke: css("--line") }, ticks: { stroke: css("--line") } };
+    const u = new window.uPlot({
+      width: box.current.clientWidth || 320, height: 130,
+      legend: { show: false },
+      axes: [axis, { ...axis, size: 60 }],
+      series: [{}, { label: name, stroke: css("--accent"), width: 1.6, points: { show: false } }],
+    }, [pts.map(p => p[0]), pts.map(p => scaleSignal(name, p[1]))], box.current);
+    return () => u.destroy();
+  }, [at, machine, name]);
+  const last = pts.length ? pts[pts.length - 1][1] : null;
+  return html`<div class="card"><div class="card-head"><b>${name}</b><span class="muted">${unitOf(name)}</span>
+    <span class="grow"></span><span class="num">${fmtSignal(name, last)}</span></div><div ref=${box} class="chart"></div></div>`;
+}
+
+function MachineDetail({ d, name, at }) {
+  if (!(d.m.snapshot || {})[name]) return html`<p class="empty">${t("unknown")}: ${name}</p>`;
+  const s = machineState(d, name);
+  return html`
+    <p><${Badge} state=${s.state} /> <span class="muted">${t("canTake")}:</span> ${s.can.length ? s.can.map(j => html`<span class="chip ok">${jLink(j)}</span>`) : html`<span class="muted">${t("nothing")}</span>`}</p>
+    <h2>${t("signalsTitle")}</h2>
+    <p class="help">${t("signalsHelp")}</p>
+    <div class="cards">${Object.keys(s.sig).sort().map(k => html`<${SignalChart} machine=${name} name=${k} at=${at} />`)}</div>
+    <h2>${t("byJob")}</h2>
+    <${Table} head=${[t("job"), t("mode"), t("reasons")]} empty="" rows=${d.jobs.map(j => {
+      const a = d.assess[j.name];
+      const u = a?.usable.find(x => x.machine === name);
+      const r = a?.rejected.find(x => x.machine === name);
+      return html`<tr><td>${jLink(j.name)}</td><td class="muted">${j.mode}</td><td class="wrap">${!a ? t("couldNotAssess")
+        : u ? html`<span class="chip ok">${t("usableOf")}</span>` : r ? r.reasons.map(x => html`<div>${x}</div>`) : "–"}</td></tr>`;
+    })} />
+    <h2>${t("leasesHere")}</h2>
+    <${Table} head=${leaseHead()} rows=${LeaseRows(d, s.leases)} empty=${t("noLeases")} />
+    <h2>${t("holdsHere")}</h2>
+    <${Table} head=${holdHead()} rows=${HoldRows(d, s.holds)} empty=${t("noHolds")} />`;
+}
+
+// ---------- the frame: header, side menu, footer ----------
+
+const NAV = [["g_now", ["overview", "jobs", "machines"]], ["g_records", ["leases", "holds"]]];
+const PAGES = ["overview", "jobs", "machines", "leases", "holds"];
+
+function route() {
+  const p = location.hash.replace(/^#\/?/, "").split("/");
+  return { name: PAGES.includes(p[0]) ? p[0] : "overview", id: p[1] ? decodeURIComponent(p[1]) : null };
+}
+
+function KeyForm({ onKey }) {
+  const [v, setV] = useState("");
+  return html`<form class="keyform" onSubmit=${e => { e.preventDefault(); onKey(v.trim()); setV(""); }}>
+    <p>${t("keyNeeded")}</p>
+    <input type="password" autocomplete="off" placeholder=${t("keyPlaceholder")} value=${v} onInput=${e => setV(e.target.value)} />
+    <button>${t("use")}</button></form>`;
+}
+
+function Footer({ d }) {
+  if (!d) return html`<footer class="foot"></footer>`;
+  const st = machineNames(d).map(n => machineState(d, n).state);
+  const n = s => st.filter(x => x === s).length;
+  const errs = (d.m.errors || []).length;
+  return html`<footer class="foot">
+    <span><span class="dot st-free"></span>${t("countFree")} ${n("free")}</span>
+    <span><span class="dot st-leased"></span>${t("countLeased")} ${n("leased")}</span>
+    <span><span class="dot st-held"></span>${t("countHeld")} ${n("held")}</span>
+    <span><span class="dot st-down"></span>${t("countDown")} ${n("down") + n("nodata")}</span>
+    <span class="grow"></span>
+    <span>${t("leases")} ${d.leases.length} · ${t("holds")} ${d.holds.length}</span>
+    ${errs ? html`<a class="warn" href="#machines">${t("errorsN", errs)}</a>` : null}
+  </footer>`;
+}
+
+function App() {
+  const [r, setR] = useState(route());
+  const [, setLang] = useState(lang);
+  const [auto, setAuto] = useState(storageGet("tasukeai.auto") !== "0");
+  const [s, setS] = useState({ d: null, error: null, auth: false, at: null });
+
+  const go = () => loadAll().then(d => setS({ d, error: null, auth: false, at: new Date() }),
+    e => setS(x => ({ ...x, error: e.message, auth: !!e.auth })));
+  useEffect(() => { const f = () => setR(route()); addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
+  useEffect(() => { go(); }, []);
+  useEffect(() => { if (!auto) return; const id = setInterval(go, 5000); return () => clearInterval(id); }, [auto]);
+  useEffect(() => { document.documentElement.lang = lang; document.title = "tasukeai · " + t(r.name) + (r.id ? " · " + r.id : ""); });
+
+  const where = t(r.name) + (r.id ? " · " + r.id : "");
+  const d = s.d;
+  let body = html`<p class="muted">${t("loading")}</p>`;
+  if (d) {
+    if (r.name === "overview") body = html`<${Overview} d=${d} />`;
+    else if (r.name === "jobs") body = r.id ? html`<${JobDetail} d=${d} name=${r.id} />` : html`<${Jobs} d=${d} />`;
+    else if (r.name === "machines") body = r.id ? html`<${MachineDetail} d=${d} name=${r.id} at=${s.at} />` : html`<${Machines} d=${d} />`;
+    else if (r.name === "leases") body = html`<${Table} head=${leaseHead()} rows=${LeaseRows(d, d.leases)} empty=${t("noLeases")} />`;
+    else if (r.name === "holds") body = html`<${Table} head=${holdHead()} rows=${HoldRows(d, d.holds)} empty=${t("noHolds")} />`;
+  }
+  return html`
+    <header class="top">
+      <a class="brand" href="#overview">tasukeai</a>
+      <span class="where">${where}</span>
+      <div class="settings">
+        <label><input type="checkbox" checked=${auto} onChange=${e => { setAuto(e.target.checked); storageSet("tasukeai.auto", e.target.checked ? "1" : "0"); }} /> ${t("refresh")}</label>
+        <label>${t("lang")} <select value=${lang} onChange=${e => { lang = e.target.value; storageSet("tasukeai.lang", lang); setLang(lang); }}>
+          <option value="ja">日本語</option><option value="en">English</option></select></label>
+        <span class=${s.error ? "warn" : ""}>${s.error || (s.at ? `${t("updated")} ${s.at.toLocaleTimeString()}` : t("loading"))}</span>
+      </div>
+    </header>
+    <div class="shell">
+      <aside><nav>${NAV.map(([g, pages]) => html`<div class="group">${t(g)}</div>
+        ${pages.map(p => html`<a href=${"#" + p} class=${p === r.name ? "on" : ""}>${t(p)}</a>`)}`)}</nav></aside>
+      <main>
+        ${s.auth ? html`<${KeyForm} onKey=${k => { typed = k; try { sessionStorage.setItem(KEY, k); } catch { /* memory only */ } go(); }} />` : null}
+        ${body}
+      </main>
+    </div>
+    <${Footer} d=${d} />`;
+}
+
+render(html`<${App} />`, document.getElementById("root"));

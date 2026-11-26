@@ -345,8 +345,26 @@ async fn list_jobs(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
 
 // The admin page ([ui] enabled): static files built into the binary; the browser reads the JSON API.
 const UI_HTML: &str = include_str!("../ui/index.html");
-const UI_JS: &str = include_str!("../ui/app.js");
-const UI_CSS: &str = include_str!("../ui/style.css");
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+// Served at /ui/<path>; the libraries in ui/vendor/ (versions and licenses in ui/vendor/README.md)
+const UI_FILES: &[(&str, &str, &str)] = &[
+    ("app.mjs", JS, include_str!("../ui/app.mjs")),
+    ("style.css", CSS, include_str!("../ui/style.css")),
+    ("vendor/preact.mjs", JS, include_str!("../ui/vendor/preact.mjs")),
+    (
+        "vendor/preact-hooks.mjs",
+        JS,
+        include_str!("../ui/vendor/preact-hooks.mjs"),
+    ),
+    ("vendor/htm.mjs", JS, include_str!("../ui/vendor/htm.mjs")),
+    (
+        "vendor/uPlot.iife.min.js",
+        JS,
+        include_str!("../ui/vendor/uPlot.iife.min.js"),
+    ),
+    ("vendor/uPlot.min.css", CSS, include_str!("../ui/vendor/uPlot.min.css")),
+];
 
 fn page(kind: &'static str, body: &'static str) -> Response {
     (
@@ -360,12 +378,11 @@ async fn ui_html() -> Response {
     page("text/html; charset=utf-8", UI_HTML)
 }
 
-async fn ui_js() -> Response {
-    page("text/javascript; charset=utf-8", UI_JS)
-}
-
-async fn ui_css() -> Response {
-    page("text/css; charset=utf-8", UI_CSS)
+async fn ui_file(Path(file): Path<String>) -> Response {
+    match UI_FILES.iter().find(|(p, _, _)| *p == file) {
+        Some((_, kind, body)) => page(kind, body),
+        None => err(StatusCode::NOT_FOUND, format!("no file ui/{file}")),
+    }
 }
 
 async fn health() -> &'static str {
@@ -530,10 +547,7 @@ async fn end_hold(State(app): State<Arc<App>>, Path(id): Path<String>) -> Respon
 fn router(app: Arc<App>) -> Router {
     let mut r = Router::new();
     if app.cfg.ui.enabled {
-        r = r
-            .route("/ui", get(ui_html))
-            .route("/ui/app.js", get(ui_js))
-            .route("/ui/style.css", get(ui_css));
+        r = r.route("/ui", get(ui_html)).route("/ui/{*file}", get(ui_file));
     }
     r.route("/health", get(health))
         .route("/jobs", get(list_jobs))
@@ -792,9 +806,24 @@ endpoint = "llm"
             assert_eq!(status(ureq::get(&format!("{off}/ui")).call()), 404, "off by default");
             let r = ureq::get(&format!("{on}/ui")).call().unwrap();
             assert!(r.content_type().starts_with("text/html"));
-            assert!(r.into_string().unwrap().contains("ui/app.js"));
-            assert_eq!(status(ureq::get(&format!("{on}/ui/app.js")).call()), 200);
-            assert_eq!(status(ureq::get(&format!("{on}/ui/style.css")).call()), 200);
+            assert!(r.into_string().unwrap().contains("ui/app.mjs"));
+            for f in [
+                "app.mjs",
+                "style.css",
+                "vendor/preact.mjs",
+                "vendor/preact-hooks.mjs",
+                "vendor/htm.mjs",
+                "vendor/uPlot.iife.min.js",
+                "vendor/uPlot.min.css",
+            ] {
+                assert_eq!(status(ureq::get(&format!("{on}/ui/{f}")).call()), 200, "{f}");
+            }
+            let js = ureq::get(&format!("{on}/ui/vendor/htm.mjs")).call().unwrap();
+            assert!(
+                js.content_type().starts_with("text/javascript"),
+                "modules need a JavaScript type"
+            );
+            assert_eq!(status(ureq::get(&format!("{on}/ui/nothing.js")).call()), 404);
             // what the page reads
             let v: serde_json::Value = ureq::get(&format!("{on}/jobs")).call().unwrap().into_json().unwrap();
             assert_eq!(
@@ -810,7 +839,7 @@ endpoint = "llm"
             assert!(m["now"].as_u64().unwrap() > 0, "the server's clock for signal ages");
             // with a key: the page's files need none, its data does
             assert_eq!(status(ureq::get(&format!("{keyed}/ui")).call()), 200);
-            assert_eq!(status(ureq::get(&format!("{keyed}/ui/app.js")).call()), 200);
+            assert_eq!(status(ureq::get(&format!("{keyed}/ui/app.mjs")).call()), 200);
             assert_eq!(status(ureq::get(&format!("{keyed}/jobs")).call()), 401);
             assert_eq!(
                 status(request_with("GET", &format!("{keyed}/jobs"), Some("s3cret")).call()),

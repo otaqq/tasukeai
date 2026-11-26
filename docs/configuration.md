@@ -209,11 +209,29 @@ own, such as a small persistent volume.
 enabled = true
 ```
 
-A read-only page at `/ui`: for each job the usable machines and why the others are not, every machine's signals with
-their age (stale ones marked) and a small line of the last hour, the signals that could not be collected, leases and
-holds; it refreshes every 5 s. The lines come from what the page has read since it was opened (kept in the browser
-tab, one point per collection, the last hour only: about 1 MB for 75 signals); the server keeps no history.
-Off by default, and then the routes do not exist. Its HTML, script and style are built into the binary (about 10 KB)
-and served as they are; the browser reads the same JSON API as the CLI, so the page costs the server nothing between
-requests. Turn it on for one node where several run. With `TASUKEAI_API_KEY` set, the page's files are served without
-the key (they hold no data) and the page asks for the key, keeps it in the browser tab and sends it on its API calls.
+A read-only page at `/ui`, in English or Japanese (the browser's language, or the one chosen in the header, kept in
+the browser). A side menu groups the pages (now: Overview, Jobs, Machines; records: Leases, Holds); below 800 px it
+folds into a bar on top. A sticky header shows where you are, the language, the refresh switch and the time of the last
+read; a sticky footer shows the machines by state and the counts of leases, holds and collection errors. The page
+refreshes every 5 s (the switch is kept in the browser).
+
+- **Overview**: the counts; a card per machine with its state, its leases and holds, the jobs it can take now and its
+  signals with a small line each; for each job the usable machines and how many are not.
+- **Jobs**: for each job the usable machines (with free slots) and why the others are not. `#jobs/<name>`: the order
+  used, the usable machines with priority, free slots, energy and endpoint, the reasons of the others, its leases.
+- **Machines**: every signal of every machine with its age (stale ones marked) and a small line. `#machines/<name>`:
+  a chart (uPlot) per signal, why it can or cannot take each job, its leases and holds.
+- **Leases**, **Holds**: the ones that have not run out.
+
+A machine's state is the first that applies: *held* (a hold for every job; red), *down* (its `up` signal is 0; grey),
+*no data* (no signal newer than `stale_after_seconds`; grey), *leased* (any lease; blue), *free* (green). Values of
+signals named `…_bytes` are shown in GiB and `…_ratio` in percent.
+
+The lines and charts come from what the page has read since it was opened (kept in the browser tab, one point per
+collection, the last hour only: about 1 MB for 75 signals); the server keeps no history. Off by default, and then the
+routes do not exist. Its HTML, script, style and libraries (Preact, htm, uPlot; versions and licenses in
+`crates/tasukeai/ui/vendor/README.md`) are built into the binary (about 100 KB) and served as they are, with no build
+step and nothing from a CDN; the browser reads the same JSON API as the CLI, so the page costs the server nothing
+between requests. Turn it on for one node where several run. With `TASUKEAI_API_KEY` set, the page's files are served
+without the key (they hold no data) and the page asks for the key, keeps it in the browser tab and sends it on its API
+calls.
