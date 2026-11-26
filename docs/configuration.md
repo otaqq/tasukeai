@@ -210,7 +210,7 @@ enabled = true
 ```
 
 A read-only page at `/ui`, in English or Japanese (the browser's language, or the one chosen in the header, kept in
-the browser). A side menu groups the pages (now: Overview, Jobs, Machines, Signals; records: Leases, Holds); below 800 px it
+the browser). A side menu groups the pages (now: Overview, Jobs, Machines, Signals; records: Timeline, Leases, Holds); below 800 px it
 folds into a bar on top. A sticky header shows where you are, the language, the refresh switch and the time of the last
 read; a sticky footer shows the machines by state and the counts of leases, holds and collection errors. The page
 refreshes every 5 s (the switch is kept in the browser).
@@ -231,6 +231,10 @@ under the chart with the jobs they count for and their `because`: on a machine's
 jobs it has a slot for, with a red bar under the chart where the signal failed one of them; on the Signals page every
 machine's and job's rules on that signal. The y axis stretches to keep the bounds in view. A machine has the same color on every chart (its place among the machines by name, from a
 fixed list of eight), so a machine without a series does not repaint the others.
+- **Timeline** (from `GET /events`, [api.md](api.md#events)): per machine a lane of leases (colored by job; a red dot
+  where a renew revoked one) and a lane of holds; below, for each machine and job, green while the job was usable
+  there and grey while not (hover for the reasons). Drawn with Observable Plot; hover a bar for its times and how it
+  ended. Events are kept 7 days and begin when they are first noted, so the past before an upgrade is empty.
 - **Leases**, **Holds**: the ones that have not run out.
 
 A machine's state is the first that applies: *held* (a hold for every job; red), *down* (its `up` signal is 0; grey),
@@ -240,8 +244,8 @@ signals named `…_bytes` are shown in GiB and `…_ratio` in percent.
 The small lines show the last hour from `/history`; a signal from an HTTP check has no history there, so its line is
 what the page has read since it was opened (kept in the browser tab, one point per collection, the last hour only).
 The server keeps no history: the past is the metrics server's. Off by default, and then the
-routes do not exist. Its HTML, script, style and libraries (Preact, htm, uPlot; versions and licenses in
-`crates/tasukeai/ui/vendor/README.md`) are built into the binary (about 110 KB) and served as they are, with no build
+routes do not exist. Its HTML, script, style and libraries (Preact, htm, uPlot, Observable Plot with d3; versions and licenses in
+`crates/tasukeai/ui/vendor/README.md`) are built into the binary (about 600 KB) and served as they are, with no build
 step and nothing from a CDN; the browser reads the same JSON API as the CLI, so the page costs the server nothing
 between requests. Turn it on for one node where several run. With `TASUKEAI_API_KEY` set, the page's files are served
 without the key (they hold no data) and the page asks for the key, keeps it in the browser tab and sends it on its API

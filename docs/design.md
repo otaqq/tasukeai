@@ -72,8 +72,12 @@ CLI (for scripts and workflow engines): `tasukeai pick <kind> --server URL` prin
   binary; the browser reads the public JSON API (`/jobs`, `/assess`, `/machines`, `/leases`, `/holds`), so the CLI and
   the page always agree and the page adds nothing to the server's memory between requests. A separate process would
   cost more (its own runtime and, on Kubernetes, its own Pod) for a page that only serves files.
-- Pages behind a side menu, written with Preact + htm and uPlot from `ui/vendor/` (no build step, no CDN):
-  a page grows without a framework of its own, and the libraries add about 70 KB to the binary.
+- Pages behind a side menu, written with Preact + htm, uPlot (time series) and Observable Plot with d3 (timeline,
+  heatmap) from `ui/vendor/` (no build step, no CDN): a page grows without a framework of its own; the libraries add
+  about 560 KB to the binary, most of it Plot and d3.
+- The past is not kept by the deciding process where another system already keeps it: signals come from the metrics
+  server (`/history` sends the configured queries as range queries). Only what tasukeai alone knows is recorded:
+  leases, holds and whether each job was usable on each machine, as changes, for 7 days (`/events`).
 - Read-only: machines, signals, why each is not usable, leases, holds. Buttons that change things (hold, release)
   come later, and only with an API key set, because anyone who reaches the page could otherwise use them.
 - Because the page uses nothing but the public API, it can move to a process of its own without being rewritten, once

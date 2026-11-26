@@ -28,7 +28,10 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tasukeai_core::{assess, assess_by, collect, history, rank_by, Collected, Config, Leases, Order, RenewError, Rule};
+use tasukeai_core::{
+    assess, assess_by, collect, events_path, history, rank_by, Collected, Config, Leases, Order, RenewError, Rule,
+    EVENT_SECONDS,
+};
 
 /// Rules of the caller for one decision, from the query: min.<signal>=<number>, max.<signal>=<number> (e.g. the free
 /// VRAM a model needs: min.vram_free_gb=10). Like configured rules, a missing or stale signal fails them.
@@ -253,10 +256,15 @@ impl App {
 
     fn with_key(cfg: Config, api_key: Option<String>) -> anyhow::Result<Arc<Self>> {
         let state = cfg.state.path.as_ref().map(PathBuf::from);
-        let book = match &state {
+        let mut book = match &state {
             Some(p) => Leases::load(p, now()).with_context(|| format!("loading the state file {}", p.display()))?,
             None => Leases::new(),
         };
+        if let Some(p) = &state {
+            let e = events_path(p);
+            book.load_events(&e, now())
+                .with_context(|| format!("loading the events file {}", e.display()))?;
+        }
         Ok(Arc::new(App {
             cfg,
             cache: Mutex::new(None),
@@ -269,12 +277,43 @@ impl App {
 
     /// Save the book after a change (under its lock, so saves never interleave). A failed save is logged: the change
     /// stands in memory, and the next change tries again.
-    fn save(&self, book: &Leases) {
+    fn save(&self, book: &mut Leases) {
         if let Some(p) = &self.state {
             if let Err(e) = book.save(p) {
                 eprintln!("tasukeai: cannot save the state to {}: {e}", p.display());
             }
         }
+        self.save_events(book);
+    }
+
+    /// Append the new events to the events file (next to the state file), if there is one.
+    fn save_events(&self, book: &mut Leases) {
+        if let Some(p) = &self.state {
+            let e = events_path(p);
+            if let Err(err) = book.save_events(&e) {
+                eprintln!("tasukeai: cannot save the events to {}: {err}", e.display());
+            }
+        }
+    }
+
+    /// After each collection: note for every job on every machine whether it is usable now (an event when that
+    /// changed), and save the events noted meanwhile (leases and holds that ran out).
+    fn note_usable(&self, c: &Collected) {
+        let t = now();
+        let mut book = self.leases.lock().unwrap();
+        let (leases, holds) = (book.active(t).to_vec(), book.holds(t).to_vec());
+        for job in self.cfg.jobs.keys() {
+            let Ok(a) = assess(&self.cfg, job, &c.snapshot, &leases, &holds, t) else {
+                continue;
+            };
+            for u in &a.usable {
+                book.note_usable(job, &u.machine, true, &[], t);
+            }
+            for r in &a.rejected {
+                book.note_usable(job, &r.machine, false, &r.reasons, t);
+            }
+        }
+        self.save_events(&mut book);
     }
 
     /// Collect now (on a blocking thread: checks of a machine that is off can take seconds) and keep the result.
@@ -306,7 +345,8 @@ impl App {
         tokio::spawn(async move {
             let every = Duration::from_secs(app.cfg.metrics.cache_seconds.max(1));
             loop {
-                app.collect_now().await;
+                let c = app.collect_now().await;
+                app.note_usable(&c);
                 app.refreshing.store(true, Ordering::Relaxed);
                 tokio::time::sleep(every).await;
             }
@@ -364,6 +404,12 @@ const UI_FILES: &[(&str, &str, &str)] = &[
         include_str!("../ui/vendor/uPlot.iife.min.js"),
     ),
     ("vendor/uPlot.min.css", CSS, include_str!("../ui/vendor/uPlot.min.css")),
+    ("vendor/d3.min.js", JS, include_str!("../ui/vendor/d3.min.js")),
+    (
+        "vendor/plot.umd.min.js",
+        JS,
+        include_str!("../ui/vendor/plot.umd.min.js"),
+    ),
 ];
 
 fn page(kind: &'static str, body: &'static str) -> Response {
@@ -422,7 +468,7 @@ async fn pick_job(State(app): State<Arc<App>>, Query(q): Query<JobQuery>) -> Res
         let mut book = app.leases.lock().unwrap();
         let r = book.pick_by(&app.cfg, &q.job, &c.snapshot, q.order, now());
         if matches!(r, Ok((Some(_), _))) {
-            app.save(&book);
+            app.save(&mut book);
         }
         r
     };
@@ -440,7 +486,7 @@ async fn spread_job(State(app): State<Arc<App>>, Query(q): Query<JobQuery>) -> R
         let mut book = app.leases.lock().unwrap();
         let r = book.spread_by(&app.cfg, &q.job, q.count, &c.snapshot, q.order, now());
         if matches!(&r, Ok((ls, _)) if !ls.is_empty()) {
-            app.save(&book);
+            app.save(&mut book);
         }
         r
     };
@@ -492,11 +538,11 @@ async fn renew_lease(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
     let r = book.renew(&app.cfg, &id, &c.snapshot, now());
     match r {
         Ok(l) => {
-            app.save(&book);
+            app.save(&mut book);
             Json(l).into_response()
         }
         Err(RenewError::Revoked { lease, reasons }) => {
-            app.save(&book);
+            app.save(&mut book);
             (
                 StatusCode::CONFLICT,
                 Json(json!({"error": "revoked", "lease": lease, "reasons": reasons})),
@@ -509,8 +555,8 @@ async fn renew_lease(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
 
 async fn release_lease(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     let mut book = app.leases.lock().unwrap();
-    if book.release(&id) {
-        app.save(&book);
+    if book.release(&id, now()) {
+        app.save(&mut book);
         StatusCode::NO_CONTENT.into_response()
     } else {
         err(StatusCode::NOT_FOUND, format!("no lease {id}"))
@@ -523,7 +569,7 @@ async fn add_hold(State(app): State<Arc<App>>, Json(r): Json<HoldRequest>) -> Re
     let mut book = app.leases.lock().unwrap();
     match book.hold(&app.cfg, &r.machine, r.job.as_deref(), until, &r.note, now()) {
         Ok(h) => {
-            app.save(&book);
+            app.save(&mut book);
             (StatusCode::CREATED, Json(h)).into_response()
         }
         Err(e) => err(StatusCode::BAD_REQUEST, e),
@@ -647,14 +693,37 @@ async fn list_rules(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     Json(json!({"machines": machines, "jobs": jobs}))
 }
 
+#[derive(Deserialize)]
+struct EventsQuery {
+    /// How far back, in seconds (default and at most the 7 days kept).
+    seconds: Option<u64>,
+    machine: Option<String>,
+    job: Option<String>,
+}
+
+/// GET /events?seconds=&machine=&job=: what happened (leases, holds, usable or not), oldest first.
+async fn list_events(State(app): State<Arc<App>>, Query(q): Query<EventsQuery>) -> Json<serde_json::Value> {
+    let t = now();
+    let since = t.saturating_sub(q.seconds.unwrap_or(EVENT_SECONDS).min(EVENT_SECONDS));
+    let mut book = app.leases.lock().unwrap();
+    book.active(t); // note what ran out
+    let events: Vec<_> = book
+        .events(since)
+        .iter()
+        .filter(|e| q.machine.as_ref().is_none_or(|m| &e.machine == m))
+        .filter(|e| q.job.as_ref().is_none_or(|j| e.job.as_ref() == Some(j)))
+        .collect();
+    Json(json!({"now": t, "since": since, "kept_seconds": EVENT_SECONDS, "events": events}))
+}
+
 async fn list_holds(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
     Json(json!(app.leases.lock().unwrap().holds(now())))
 }
 
 async fn end_hold(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
     let mut book = app.leases.lock().unwrap();
-    if book.unhold(&id) {
-        app.save(&book);
+    if book.unhold(&id, now()) {
+        app.save(&mut book);
         StatusCode::NO_CONTENT.into_response()
     } else {
         err(StatusCode::NOT_FOUND, format!("no hold {id}"))
@@ -679,6 +748,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/holds", post(add_hold).get(list_holds))
         .route("/history", get(signal_history))
         .route("/rules", get(list_rules))
+        .route("/events", get(list_events))
         .route("/holds/{id}", delete(end_hold))
         .layer(middleware::from_fn_with_state(app.clone(), require_key))
         .with_state(app)
@@ -917,6 +987,42 @@ endpoint = "llm"
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn events_over_http() {
+        let on = server().await;
+        tokio::task::spawn_blocking(move || {
+            let p: serde_json::Value = ureq::post(&format!("{on}/pick?job=big"))
+                .call()
+                .unwrap()
+                .into_json()
+                .unwrap();
+            let id = p["lease"]["id"].as_str().unwrap().to_string();
+            assert_eq!(status(ureq::delete(&format!("{on}/leases/{id}")).call()), 204);
+            let v: serde_json::Value = ureq::get(&format!("{on}/events?machine=a"))
+                .call()
+                .unwrap()
+                .into_json()
+                .unwrap();
+            let kinds: Vec<_> = v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["kind"].clone())
+                .collect();
+            assert_eq!(kinds, vec![json!("lease_taken"), json!("lease_released")]);
+            assert_eq!(v["events"][0]["job"], "big");
+            assert_eq!(v["kept_seconds"], 604800);
+            let none: serde_json::Value = ureq::get(&format!("{on}/events?job=chat"))
+                .call()
+                .unwrap()
+                .into_json()
+                .unwrap();
+            assert_eq!(none["events"], json!([]));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn rules_for_thresholds() {
         let cfg = "[machines.a]\npriority = 1\naccel = \"cuda\"\njobs = { big = 1 }\nendpoints = { llm = \"http://a/v1\" }\n\
                    rules = [{ signal = \"idle_seconds\", min = 300, because = \"someone is using it\", jobs = [\"big\"] }]\n\
@@ -1024,6 +1130,8 @@ endpoint = "llm"
                 "vendor/htm.mjs",
                 "vendor/uPlot.iife.min.js",
                 "vendor/uPlot.min.css",
+                "vendor/d3.min.js",
+                "vendor/plot.umd.min.js",
             ] {
                 assert_eq!(status(ureq::get(&format!("{on}/ui/{f}")).call()), 200, "{f}");
             }

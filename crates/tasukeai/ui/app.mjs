@@ -41,6 +41,11 @@ const MSG = {
     chartHelp: "Drag to zoom in, double-click to zoom out; the legend reads the values under the cursor.",
     noHistory: "No history in this range.", checkNoHistory: "From an HTTP check: no history.",
     checksNoHistory: "From HTTP checks, no history",
+    timeline: "Timeline", usableOverTime: "Usable over time", noSpans: "Nothing in this range.",
+    timelineHelp: "Hover a bar for its times and why it ended; a red dot: a lease revoked at a renew.",
+    heatHelp: "For each machine, each job: green while it could take the job, grey while not (hover for the reasons). From a start of tasukeai, its first look.",
+    how_lease_released: "released", how_lease_revoked: "revoked at a renew", how_lease_expired: "ran out (not renewed)", how_open: "still on",
+    eventsKept: (n, since) => `${n} events since ${since} (kept 7 days).`,
     stripHelp: "Dashed lines: the bounds of the rules on this machine (its own and its jobs'), the failing side shaded; the red bar under a chart: when the signal failed one of them.",
   },
   ja: {
@@ -73,6 +78,11 @@ const MSG = {
     chartHelp: "ドラッグで拡大、ダブルクリックで戻す。凡例に cursor の位置の値が出ます。",
     noHistory: "この範囲に履歴はありません。", checkNoHistory: "HTTP check の signal なので、履歴はありません。",
     checksNoHistory: "HTTP check の signal（履歴なし）",
+    timeline: "Timeline", usableOverTime: "使えるかの移り変わり", noSpans: "この範囲には何もありません。",
+    timelineHelp: "帯にマウスを乗せると、時刻と終わり方が出ます。赤い点: renew のときに revoke された lease。",
+    heatHelp: "機械ごと・job ごとに、受けられた間は緑、受けられなかった間は灰（マウスを乗せると理由）。tasukeai が起動して最初に見たときから。",
+    how_lease_released: "release された", how_lease_revoked: "renew のときに revoke された", how_lease_expired: "切れた（renew されなかった）", how_open: "続いている",
+    eventsKept: (n, since) => `${since} からの出来事 ${n} 件（7 日分を残します）。`,
     stripHelp: "破線: この機械にかかる rule（機械のものと、その job のもの）のしきい値。落ちる側を薄く塗っています。グラフの下の赤い帯: そのどれかに落ちていた時間。",
   },
 };
@@ -349,8 +359,9 @@ function Machines({ d }) {
 }
 
 // A machine's color follows the machine (its place among every machine, by name), never the series' rank, so a
-// filter or a missing series does not repaint the others. Slots in a fixed order (style.css --s1 … --s8).
-const colorOf = (d, machine) => css(`--s${(machineNames(d).indexOf(machine) % 8) + 1}`);
+// filter or a missing series does not repaint the others. Slots in a fixed order (style.css --s1 … --s8); past
+// eight, grey.
+const colorOf = (d, machine) => { const i = machineNames(d).indexOf(machine); return i < 8 ? css(`--s${i + 1}`) : css("--muted"); };
 const tick = (name, v) => (v == null ? "" : name.endsWith("_bytes") || name.endsWith("_ratio") || Math.abs(v) < 100
   ? String(Number(v.toPrecision(3))) : Math.round(v).toLocaleString());
 
@@ -522,10 +533,119 @@ function MachineDetail({ d, name }) {
     <${Table} head=${holdHead()} rows=${HoldRows(d, s.holds)} empty=${t("noHolds")} />`;
 }
 
+// ---------- timeline (GET /events, drawn with Observable Plot) ----------
+
+function useEvents(seconds, every) {
+  const [st, set] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const go = () => get(`events?seconds=${seconds}`).then(v => alive && set(v), e => alive && set(x => ({ ...(x || {}), error: e.message })));
+    go();
+    const id = setInterval(go, every);
+    return () => { alive = false; clearInterval(id); };
+  }, [seconds]);
+  return st;
+}
+
+// Spans from the events: a lease from taken to released, revoked or run out (or its `until` while it lasts); a hold
+// from set to ended or run out (or now); usable / not usable from one change to the next (or now). A span begun before
+// the range starts at the range's start; one with no start in the events (begun before they were kept) is left out.
+function spans(ev, from) {
+  const now = ev.now, leases = new Map(), holds = new Map(), usable = new Map(), out = { leases: [], holds: [], usable: [] };
+  const clip = (a, b) => [Math.max(a, from), Math.min(b, now)];
+  for (const e of ev.events) {
+    if (e.kind === "lease_taken") leases.set(e.id, e);
+    else if (["lease_released", "lease_revoked", "lease_expired"].includes(e.kind) && leases.has(e.id)) {
+      const b = leases.get(e.id); leases.delete(e.id);
+      out.leases.push({ ...b, end: e.kind === "lease_expired" ? e.until : e.at, how: e.kind, reasons: e.reasons });
+    } else if (e.kind === "hold_set") holds.set(e.id, e);
+    else if (["hold_ended", "hold_expired"].includes(e.kind) && holds.has(e.id)) {
+      const b = holds.get(e.id); holds.delete(e.id);
+      out.holds.push({ ...b, end: e.kind === "hold_expired" ? e.until : e.at, how: e.kind });
+    } else if (e.kind === "usable" || e.kind === "unusable") {
+      const k = e.job + "|" + e.machine, b = usable.get(k);
+      if (b) out.usable.push({ ...b, end: e.at });
+      usable.set(k, e);
+    }
+  }
+  for (const b of leases.values()) out.leases.push({ ...b, end: Math.min(b.until, now), how: "open" });
+  for (const b of holds.values()) out.holds.push({ ...b, end: b.until ? Math.min(b.until, now) : now, how: "open" });
+  for (const b of usable.values()) out.usable.push({ ...b, end: now });
+  for (const k of ["leases", "holds", "usable"]) {
+    out[k] = out[k].map(x => { const [a, b] = clip(x.at, x.end); return { ...x, x1: new Date(a * 1000), x2: new Date(b * 1000) }; }).filter(x => x.x2 > x.x1);
+  }
+  return out;
+}
+
+// A Plot figure that is drawn again when its data or the width changes
+function PlotBox({ make, deps }) {
+  const box = useRef(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const ro = new ResizeObserver(() => setW(box.current.clientWidth));
+    ro.observe(box.current);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!box.current || !window.Plot || !w) return;
+    const fig = make(w);
+    box.current.replaceChildren(fig);
+    return () => fig.remove();
+  }, [w, ...deps]);
+  return html`<div ref=${box} class="plotbox"></div>`;
+}
+
+const fmtTime = d => d.toLocaleString();
+const dur = (a, b) => { const s = (b - a) / 1000; return s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`; };
+
+function Timeline({ d }) {
+  const [r, setR] = useState(Math.min(range, 604800));
+  const ev = useEvents(r, r <= 3600 ? 15000 : 60000);
+  if (!ev || !ev.events) return html`<${RangePicker} value=${r} onChange=${setR} /><p class="muted">${ev?.error || t("loading")}</p>`;
+  const from = ev.now - r, sp = spans(ev, from);
+  const x = { type: "time", domain: [new Date(from * 1000), new Date(ev.now * 1000)], label: null, grid: true };
+  const names = machineNames(d);
+  const jobs = d.jobs.map(j => j.name);
+  // a job's color follows the job (its place in the configuration), as a machine's does on the charts; past the
+  // eight slots, grey (never a slot used again)
+  const jobColor = { domain: jobs, range: jobs.map((_, i) => (i < 8 ? css(`--s${i + 1}`) : css("--muted"))) };
+  const lanes = names.flatMap(m => [m + " · " + t("leases"), m + " · " + t("holds")]);
+  const rows = [...sp.leases, ...sp.holds];
+  const tipLease = l => [`${l.machine} · ${l.job}`, `${fmtTime(l.x1)} – ${fmtTime(l.x2)} (${dur(l.x1, l.x2)})`, t("how_" + l.how), ...(l.reasons || [])].join("\n");
+  const tipHold = h => [`${h.machine} · ${h.job || t("everyJob")}`, `${fmtTime(h.x1)} – ${fmtTime(h.x2)} (${dur(h.x1, h.x2)})`, h.note || ""].filter(Boolean).join("\n");
+  const tipUse = u => [`${u.job} @ ${u.machine}: ${t(u.kind === "usable" ? "usable" : "rejected")}`, `${fmtTime(u.x1)} – ${fmtTime(u.x2)} (${dur(u.x1, u.x2)})`, ...(u.reasons || [])].join("\n");
+  const bad = css("--bad"), muted = css("--line"), good = css("--free");
+  return html`
+    <div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("timelineHelp")}</span></div>
+    <h2>${t("leases")} · ${t("holds")}</h2>
+    ${rows.length ? html`<${PlotBox} deps=${[ev, r, lang]} make=${w => window.Plot.plot({
+      width: w, height: 40 + lanes.length * 26, marginLeft: 130, style: { background: "transparent", color: css("--fg"), fontSize: "12px" },
+      x, y: { domain: lanes, label: null }, color: { ...jobColor, legend: true },
+      marks: [
+        window.Plot.barX(sp.holds.map(h => ({ ...h, lane: h.machine + " · " + t("holds") })), { x1: "x1", x2: "x2", y: "lane", fill: bad, fillOpacity: 0.55, inset: 2, rx: 3, title: tipHold, tip: true }),
+        window.Plot.barX(sp.leases.map(l => ({ ...l, lane: l.machine + " · " + t("leases") })), { x1: "x1", x2: "x2", y: "lane", fill: "job", inset: 2, rx: 3, title: tipLease, tip: true }),
+        window.Plot.dot(sp.leases.filter(l => l.how === "lease_revoked"), { x: "x2", y: l => l.machine + " · " + t("leases"), r: 4, fill: bad, stroke: css("--panel"), strokeWidth: 2, title: tipLease }),
+        window.Plot.ruleX([new Date(ev.now * 1000)], { stroke: css("--muted"), strokeDasharray: "3,3" }),
+      ],
+    })} />` : html`<p class="empty">${t("noSpans")}</p>`}
+    <h2>${t("usableOverTime")}</h2>
+    <p class="help">${t("heatHelp")}</p>
+    ${sp.usable.length ? html`<${PlotBox} deps=${[ev, r, lang]} make=${w => window.Plot.plot({
+      width: w, height: 30 + names.length * (jobs.length * 16 + 26), marginLeft: 100, style: { background: "transparent", color: css("--fg"), fontSize: "12px" },
+      x, y: { domain: jobs, label: null }, fy: { domain: names, label: null }, marginRight: 60,
+      color: { domain: ["usable", "unusable"], range: [good, muted], legend: true, tickFormat: k => t(k === "usable" ? "usable" : "rejected") },
+      marks: [
+        window.Plot.barX(sp.usable, { x1: "x1", x2: "x2", y: "job", fy: "machine", fill: "kind", inset: 1, title: tipUse, tip: true }),
+        window.Plot.ruleX([new Date(ev.now * 1000)], { stroke: css("--muted"), strokeDasharray: "3,3" }),
+      ],
+    })} />` : html`<p class="empty">${t("noSpans")}</p>`}
+    <p class="help">${t("eventsKept", ev.events.length, new Date(ev.since * 1000).toLocaleString())}</p>`;
+}
+
 // ---------- the frame: header, side menu, footer ----------
 
-const NAV = [["g_now", ["overview", "jobs", "machines", "signals"]], ["g_records", ["leases", "holds"]]];
-const PAGES = ["overview", "jobs", "machines", "signals", "leases", "holds"];
+const NAV = [["g_now", ["overview", "jobs", "machines", "signals"]], ["g_records", ["timeline", "leases", "holds"]]];
+const PAGES = ["overview", "jobs", "machines", "signals", "timeline", "leases", "holds"];
 
 function route() {
   const p = location.hash.replace(/^#\/?/, "").split("/");
@@ -577,6 +697,7 @@ function App() {
     else if (r.name === "jobs") body = r.id ? html`<${JobDetail} d=${d} name=${r.id} />` : html`<${Jobs} d=${d} />`;
     else if (r.name === "machines") body = r.id ? html`<${MachineDetail} d=${d} name=${r.id} />` : html`<${Machines} d=${d} />`;
     else if (r.name === "signals") body = html`<${Signals} d=${d} id=${r.id} key=${r.id || ""} />`;
+    else if (r.name === "timeline") body = html`<${Timeline} d=${d} />`;
     else if (r.name === "leases") body = html`<${Table} head=${leaseHead()} rows=${LeaseRows(d, d.leases)} empty=${t("noLeases")} />`;
     else if (r.name === "holds") body = html`<${Table} head=${holdHead()} rows=${HoldRows(d, d.holds)} empty=${t("noHolds")} />`;
   }

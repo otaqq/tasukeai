@@ -3,18 +3,97 @@
 //! by hand. A lease is assessed again when it is renewed, so a machine that stops passing its checks is taken back
 //! from a holder that renews. In memory; the process keeps one book for all its callers, a library caller keeps its own. The book can
 //! be saved to and loaded from a JSON file ([state] path), so a restart keeps both.
+//!
+//! The book also keeps what happened, for the last `EVENT_SECONDS`: leases taken, released, revoked and run out,
+//! holds set, ended and run out, and each change of a job on a machine between usable and not. With a state file
+//! they are appended to a JSON Lines file next to it (`events_path`), so a save does not rewrite them.
 
 use crate::config::Config;
 use crate::config::Order;
 use crate::decide::{assess, pick_by, spread_by, Assessment, DecideError, Hold, Lease, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// How long events are kept: 7 days.
+pub const EVENT_SECONDS: u64 = 7 * 24 * 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    LeaseTaken,
+    LeaseReleased,
+    /// A renew found the machine no longer passing; `reasons` say why.
+    LeaseRevoked,
+    /// Not renewed in time; `until` is when it ran out.
+    LeaseExpired,
+    HoldSet,
+    HoldEnded,
+    /// `until` is when it ran out.
+    HoldExpired,
+    /// The job became usable on the machine (or was at the first look after a start).
+    Usable,
+    /// The job stopped being usable on the machine (or was not at the first look); `reasons` say why.
+    Unusable,
+}
+
+/// Something that happened to a machine, for the timeline. Times in Unix seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub at: u64,
+    pub kind: EventKind,
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    /// The lease's or hold's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// When a lease or hold given was to end (None for a hold until ended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Event {
+    fn new(at: u64, kind: EventKind, machine: &str) -> Self {
+        Event {
+            at,
+            kind,
+            machine: machine.into(),
+            job: None,
+            id: None,
+            until: None,
+            reasons: Vec::new(),
+            note: String::new(),
+        }
+    }
+}
+
+/// The events file next to a state file: state.json -> state.events.jsonl.
+pub fn events_path(state: &Path) -> PathBuf {
+    state.with_extension("events.jsonl")
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Leases {
     list: Vec<Lease>,
     holds: Vec<Hold>,
     counter: u64,
+    /// In time order; the last `unsaved` are not in the events file yet.
+    #[serde(skip)]
+    events: Vec<Event>,
+    #[serde(skip)]
+    unsaved: usize,
+    /// Lines in the events file, to rewrite it once the old ones are as many as the kept ones.
+    #[serde(skip)]
+    file_lines: usize,
+    /// (job, machine) -> usable at the last look.
+    #[serde(skip)]
+    usable: BTreeMap<(String, String), bool>,
 }
 
 impl Leases {
@@ -42,10 +121,105 @@ impl Leases {
         std::fs::rename(&tmp, path)
     }
 
-    /// Forget leases and holds that have run out.
+    /// Forget leases and holds that have run out (noting them as events), and events older than EVENT_SECONDS.
     fn prune(&mut self, now: u64) {
-        self.list.retain(|l| l.until > now);
-        self.holds.retain(|h| h.active(now));
+        let (gone, kept): (Vec<Lease>, Vec<Lease>) =
+            std::mem::take(&mut self.list).into_iter().partition(|l| l.until <= now);
+        self.list = kept;
+        for l in gone {
+            let mut e = Event::new(now, EventKind::LeaseExpired, &l.machine);
+            (e.job, e.id, e.until) = (Some(l.job), Some(l.id), Some(l.until));
+            self.log(e);
+        }
+        let (gone, kept): (Vec<Hold>, Vec<Hold>) = std::mem::take(&mut self.holds)
+            .into_iter()
+            .partition(|h| !h.active(now));
+        self.holds = kept;
+        for h in gone {
+            let mut e = Event::new(now, EventKind::HoldExpired, &h.machine);
+            (e.job, e.id, e.until, e.note) = (h.job, Some(h.id), h.until, h.note);
+            self.log(e);
+        }
+        let old = self.events.partition_point(|e| e.at + EVENT_SECONDS < now);
+        self.events.drain(..old);
+        self.unsaved = self.unsaved.min(self.events.len());
+    }
+
+    fn log(&mut self, e: Event) {
+        self.events.push(e);
+        self.unsaved += 1;
+    }
+
+    /// The events since `since` (Unix seconds), oldest first.
+    pub fn events(&self, since: u64) -> &[Event] {
+        &self.events[self.events.partition_point(|e| e.at < since)..]
+    }
+
+    /// Note whether `job` is usable on `machine` now; an event when that changed (or at the first look). The reasons
+    /// alone changing (a number in them) is no event.
+    pub fn note_usable(&mut self, job: &str, machine: &str, usable: bool, reasons: &[String], now: u64) {
+        let key = (job.to_string(), machine.to_string());
+        if self.usable.get(&key) == Some(&usable) {
+            return;
+        }
+        self.usable.insert(key, usable);
+        let mut e = Event::new(
+            now,
+            if usable { EventKind::Usable } else { EventKind::Unusable },
+            machine,
+        );
+        e.job = Some(job.into());
+        e.reasons = reasons.to_vec();
+        self.log(e);
+    }
+
+    /// Read the events file (those within EVENT_SECONDS); none when it does not exist. A line that does not parse
+    /// is skipped (a crash in the middle of an append).
+    pub fn load_events(&mut self, path: &Path, now: u64) -> std::io::Result<()> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut old: Vec<Event> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        self.file_lines = text.lines().count();
+        old.retain(|e| e.at + EVENT_SECONDS >= now);
+        old.sort_by_key(|e| e.at);
+        // events noted while loading the state (leases that ran out meanwhile) come after the file's
+        old.append(&mut self.events);
+        self.events = old;
+        Ok(())
+    }
+
+    /// Append the events not in the file yet; rewrite the whole file instead once it holds as many old lines as kept
+    /// ones (and at least 1000), so it stays within about twice the kept events.
+    pub fn save_events(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.unsaved == 0 {
+            return Ok(());
+        }
+        let line = |e: &Event| serde_json::to_string(e).map_err(std::io::Error::other);
+        if self.file_lines + self.unsaved > 2 * self.events.len() + 1000 {
+            let tmp = path.with_extension("tmp");
+            let mut text = String::new();
+            for e in &self.events {
+                text.push_str(&line(e)?);
+                text.push('\n');
+            }
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, path)?;
+            self.file_lines = self.events.len();
+        } else {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+            let mut text = String::new();
+            for e in &self.events[self.events.len() - self.unsaved..] {
+                text.push_str(&line(e)?);
+                text.push('\n');
+            }
+            f.write_all(text.as_bytes())?;
+            self.file_lines += self.unsaved;
+        }
+        self.unsaved = 0;
+        Ok(())
     }
 
     /// The leases that have not run out (and forget the others).
@@ -91,14 +265,22 @@ impl Leases {
             note: note.into(),
         };
         self.holds.push(hold.clone());
+        let mut e = Event::new(now, EventKind::HoldSet, machine);
+        (e.job, e.id, e.until, e.note) = (hold.job.clone(), Some(hold.id.clone()), until, note.into());
+        self.log(e);
         Ok(hold)
     }
 
     /// End a hold. False when there was no such hold.
-    pub fn unhold(&mut self, id: &str) -> bool {
-        let before = self.holds.len();
-        self.holds.retain(|h| h.id != id);
-        self.holds.len() != before
+    pub fn unhold(&mut self, id: &str, now: u64) -> bool {
+        let Some(i) = self.holds.iter().position(|h| h.id == id) else {
+            return false;
+        };
+        let h = self.holds.remove(i);
+        let mut e = Event::new(now, EventKind::HoldEnded, &h.machine);
+        (e.job, e.id, e.note) = (h.job, Some(h.id), h.note);
+        self.log(e);
+        true
     }
 
     fn take(&mut self, cfg: &Config, job: &str, machine: &str, now: u64) -> Lease {
@@ -118,6 +300,9 @@ impl Leases {
             endpoint,
         };
         self.list.push(lease.clone());
+        let mut e = Event::new(now, EventKind::LeaseTaken, machine);
+        (e.job, e.id, e.until) = (Some(job.into()), Some(lease.id.clone()), Some(lease.until));
+        self.log(e);
         lease
     }
 
@@ -175,10 +360,17 @@ impl Leases {
     }
 
     /// Give a machine back (the job ended or did not start). False when there was no such lease.
-    pub fn release(&mut self, id: &str) -> bool {
-        let before = self.list.len();
-        self.list.retain(|l| l.id != id);
-        self.list.len() != before
+    pub fn release(&mut self, id: &str, now: u64) -> bool {
+        let Some(l) = self.remove(id) else { return false };
+        let mut e = Event::new(now, EventKind::LeaseReleased, &l.machine);
+        (e.job, e.id) = (Some(l.job), Some(l.id));
+        self.log(e);
+        true
+    }
+
+    fn remove(&mut self, id: &str) -> Option<Lease> {
+        let i = self.list.iter().position(|l| l.id == id)?;
+        Some(self.list.remove(i))
     }
 
     /// Extend a lease by its job's lease time from now (long jobs call this while they run), after assessing its
@@ -208,7 +400,10 @@ impl Leases {
             Err(e) => Some(vec![e.to_string()]), // the job left the configuration
         };
         if let Some(reasons) = reasons {
-            self.release(id);
+            self.remove(id);
+            let mut e = Event::new(now, EventKind::LeaseRevoked, &l.machine);
+            (e.job, e.id, e.reasons) = (Some(l.job.clone()), Some(l.id.clone()), reasons.clone());
+            self.log(e);
             return Err(RenewError::Revoked {
                 lease: Box::new(l),
                 reasons,
@@ -264,8 +459,8 @@ lease_seconds = 50
         assert_eq!(l2.unwrap().machine, "b");
         let (none, a) = book.pick(&cfg, "big", &snap, 1000).unwrap();
         assert!(none.is_none() && a.usable.is_empty());
-        assert!(book.release(&l1.id));
-        assert!(!book.release(&l1.id));
+        assert!(book.release(&l1.id, 1000));
+        assert!(!book.release(&l1.id, 1000));
         assert_eq!(book.pick(&cfg, "big", &snap, 1000).unwrap().0.unwrap().machine, "a");
         // all leases run out at 1100
         assert_eq!(book.active(1100).len(), 0);
@@ -346,7 +541,7 @@ lease_seconds = 50
             .rejected
             .iter()
             .any(|r| r.machine == "a" && r.reasons == vec!["held by hand until 100: playing".to_string()]));
-        assert!(book.unhold(&h.id));
+        assert!(book.unhold(&h.id, 10));
         // a hold for one job leaves the others (a new book: the exclusive lease above holds b for every job)
         let mut book = Leases::new();
         book.hold(&cfg, "a", Some("many"), None, "", 10).unwrap();
@@ -370,7 +565,7 @@ lease_seconds = 50
         book.hold(&cfg, "a", None, Some(100), "", 0).unwrap();
         assert_eq!(book.holds(99).len(), 1);
         assert_eq!(book.holds(100).len(), 0);
-        assert!(!book.unhold("nope"));
+        assert!(!book.unhold("nope", 100));
     }
 
     #[test]
@@ -431,5 +626,93 @@ endpoint = "llm"
 "#,
         );
         assert!(bad.unwrap_err().to_string().contains("does not have"));
+    }
+
+    #[test]
+    fn events_of_leases_holds_and_usable() {
+        let cfg = Config::from_toml(CFG).unwrap();
+        let snap = Snapshot::new();
+        let mut book = Leases::new();
+        let (l, _) = book.pick(&cfg, "big", &snap, 1000).unwrap();
+        let l = l.unwrap();
+        assert!(book.release(&l.id, 1010));
+        book.pick(&cfg, "big", &snap, 1020).unwrap();
+        let h = book.hold(&cfg, "b", None, Some(1500), "fan", 1030).unwrap();
+        assert!(book.unhold(&h.id, 1040));
+        book.hold(&cfg, "b", Some("many"), Some(1100), "", 1050).unwrap();
+        book.active(1200); // the second lease (until 1120) and the hold (until 1100) ran out
+        let kinds: Vec<_> = book
+            .events(0)
+            .iter()
+            .map(|e| (e.at, e.kind, e.machine.as_str()))
+            .collect();
+        use EventKind::*;
+        assert_eq!(
+            kinds,
+            vec![
+                (1000, LeaseTaken, "a"),
+                (1010, LeaseReleased, "a"),
+                (1020, LeaseTaken, "a"),
+                (1030, HoldSet, "b"),
+                (1040, HoldEnded, "b"),
+                (1050, HoldSet, "b"),
+                (1200, LeaseExpired, "a"),
+                (1200, HoldExpired, "b")
+            ]
+        );
+        assert_eq!(book.events(0)[6].until, Some(1120));
+        assert_eq!(book.events(1040).len(), 4, "since a time");
+        // usable: an event at the first look and on each change, not when only the reasons change
+        book.note_usable("big", "a", false, &["hot".into()], 1300);
+        book.note_usable("big", "a", false, &["hotter".into()], 1315);
+        book.note_usable("big", "a", true, &[], 1330);
+        let u: Vec<_> = book
+            .events(1300)
+            .iter()
+            .map(|e| (e.at, e.kind, e.reasons.clone()))
+            .collect();
+        assert_eq!(
+            u,
+            vec![(1300, Unusable, vec!["hot".to_string()]), (1330, Usable, vec![])]
+        );
+        // older than 7 days: forgotten
+        book.active(1200 + EVENT_SECONDS + 1);
+        assert_eq!(book.events(0).len(), 2);
+    }
+
+    #[test]
+    fn events_file_appends_and_rewrites() {
+        let path = std::env::temp_dir().join(format!("tasukeai-test-{}.events.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let cfg = Config::from_toml(CFG).unwrap();
+        let mut book = Leases::new();
+        book.hold(&cfg, "a", None, None, "x", 100).unwrap();
+        book.save_events(&path).unwrap();
+        book.hold(&cfg, "b", None, None, "", 200).unwrap();
+        book.save_events(&path).unwrap();
+        book.save_events(&path).unwrap(); // nothing new: nothing written
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 2);
+        let mut again = Leases::new();
+        again.load_events(&path, 300).unwrap();
+        assert_eq!(again.events(0).iter().map(|e| e.at).collect::<Vec<_>>(), vec![100, 200]);
+        // a torn last line is skipped
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "{\"at\": 3").unwrap();
+        let mut torn = Leases::new();
+        torn.load_events(&path, 300).unwrap();
+        assert_eq!(torn.events(0).len(), 2);
+        // once old lines are many, the file is rewritten with the kept ones only
+        std::fs::remove_file(&path).unwrap();
+        let mut big = Leases::new();
+        for i in 0..2000 {
+            big.note_usable("big", "a", i % 2 == 0, &[], i);
+        }
+        big.save_events(&path).unwrap();
+        big.active(1999 + EVENT_SECONDS - 100); // all but the last ~100 are now too old
+        big.note_usable("big", "a", true, &[], 1999 + EVENT_SECONDS - 100); // a change (the last was false)
+        big.save_events(&path).unwrap();
+        let n = std::fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(n, big.events(0).len(), "rewritten: {n} lines");
+        assert!(n < 200);
+        std::fs::remove_file(&path).unwrap();
     }
 }

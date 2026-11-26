@@ -13,7 +13,7 @@ pub use decide::{
     assess, assess_by, assess_with, pick, pick_by, rank, rank_by, rank_with, spread, spread_by, Assessment, Candidate,
     DecideError, Hold, Lease, Rejected, Signals, Snapshot,
 };
-pub use leases::{Leases, RenewError};
+pub use leases::{events_path, Event, EventKind, Leases, RenewError, EVENT_SECONDS};
 
 #[cfg(test)]
 mod tests {

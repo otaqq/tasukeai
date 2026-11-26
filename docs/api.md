@@ -35,6 +35,7 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 | `DELETE /leases/<id>` | give the machine back |
 | `POST /holds` | keep a machine out by hand: `{"machine", "job"?, "minutes"?, "note"?}`; 201 with the hold |
 | `GET /holds` | the holds that have not run out |
+| `GET /events?seconds=N&machine=<m>&job=<j>` | what happened, oldest first: `{now, since, kept_seconds, events: [{at, kind, machine, job?, id?, until?, reasons?, note?}]}`; below |
 | `GET /rules` | every machine's and job's rules (`signal`, `min`, `max`, `because`, `jobs`) and the machines each job has a slot on, for drawing thresholds; no URLs, queries or other configuration |
 | `GET /history?machine=<m>&signal=<s>&seconds=N[&end=T]` | the past of signals (one machine's, one signal on every machine, or one of one) from the metrics server: `{start, end, step, series: [{machine, signal, points: [[t, v], ...]}], no_history, errors}`; below |
 | `DELETE /holds/<id>` | end a hold |
@@ -102,6 +103,20 @@ with neither, 404 for an unknown machine). Signals from HTTP checks have no hist
 a query that fails is in `errors` and the others still answer. The queries of a request run in parallel and wait up
 to `[metrics] timeout_ms` or 10 s, whichever is longer. Measured against VictoriaMetrics: one machine's 9 signals over
 7 days 0.9 s (205 KB), one signal on 4 machines over 7 days 0.5 s.
+
+## Events
+
+The process keeps what happened for 7 days: `lease_taken`, `lease_released`, `lease_revoked` (a renew found the
+machine no longer passing; with the `reasons`), `lease_expired` (not renewed; `until` is when it ran out), `hold_set`,
+`hold_ended`, `hold_expired`, and `usable` / `unusable` for a job on a machine when that changed (with the reasons for
+`unusable`). The background collection notes usable or not for every job on every machine after each round; an
+event is noted when it changes, and once at the first round after a start, not when only the reasons change (a
+number in them). Renews are not noted (a caller renews every few minutes; a lease's span is from taken to released,
+revoked or run out). With `[state] path`, events are appended to a JSON Lines file next to the state file
+(`state.json` -> `state.events.jsonl`), so saving the state does not rewrite them; the file is rewritten with the kept
+events only once it holds as many old lines as kept ones (and at least 1000). A line that does not parse (a crash in
+the middle of an append) is skipped when the file is read at start. Without a state file, events are kept in memory.
+An event is about 120 bytes.
 
 ## Holds
 
