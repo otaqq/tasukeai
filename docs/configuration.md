@@ -221,12 +221,14 @@ refreshes every 5 s (the switch is kept in the browser).
   used, the usable machines with priority, free slots, energy and endpoint, the reasons of the others, its leases.
 - **Machines**: every signal of every machine with its age (stale ones marked) and a small line. `#machines/<name>`:
   a chart per signal, why it can or cannot take each job, its leases and holds.
-- **Signals**: a chart per signal with every machine as a line; `#signals/<name>`: one signal, larger.
+- **Signals**: a chart per signal with every machine as a line, or one row per machine on the same y range (the
+  layout switch above, kept in the browser; rows show a machine hidden under another's equal line, and only that
+  machine's bounds); `#signals/<name>`: one signal, larger.
 
 Charts (uPlot) read `GET /history` ([api.md](api.md#history)) over a range picked above them (1h, 6h, 24h, 7d; kept in
 the browser), every 30 s for an hour and every 2 min for longer ones. Drag to zoom in, double-click to zoom out (a
 zoom stays through a refresh); the cursors of every chart on the page move together and the legend under each reads
-the values at the cursor. The bounds of the rules (`GET /rules`) are dashed lines with their value, the failing side lightly shaded, and listed
+the values at the cursor (with the cursor away, the latest). The bounds of the rules (`GET /rules`) are dashed lines with their value, the failing side lightly shaded, and listed
 under the chart with the jobs they count for and their `because`: on a machine's page its own rules and those of the
 jobs it has a slot for, with a red bar under the chart where the signal failed one of them; on the Signals page every
 machine's and job's rules on that signal. The y axis stretches to keep the bounds in view. A machine has the same color on every chart (its place among the machines by name, from a

@@ -131,3 +131,9 @@ ul.ths li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
 .th-mark { display: inline-block; width: 14px; border-top: 2px dashed var(--bad); transform: translateY(-3px); }
 .plotbox { width: 100%; overflow-x: auto; }
 .plotbox svg { max-width: 100%; height: auto; }
+/* small multiples: one row per machine */
+.sm { display: flex; flex-direction: column; gap: 2px; }
+.sm-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 6px; }
+.sm-name { font-size: 12px; display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.sm-name .num { text-align: left; color: var(--muted); }
+.sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }

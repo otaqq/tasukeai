@@ -38,9 +38,10 @@ const MSG = {
     tiles_machines: "Machines", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "Collection errors",
     unknown: "Unknown",
     signals: "Signals", range: "Range", allSignals: "every signal",
-    chartHelp: "Drag to zoom in, double-click to zoom out; the legend reads the values under the cursor.",
+    chartHelp: "Drag to zoom in, double-click to zoom out; the legend reads the values under the cursor (away from the charts: the latest).",
     noHistory: "No history in this range.", checkNoHistory: "From an HTTP check: no history.",
     checksNoHistory: "From HTTP checks, no history",
+    time: "Time", layout: "Layout", layout_overlay: "overlaid", layout_split: "one row per machine",
     timeline: "Timeline", usableOverTime: "Usable over time", noSpans: "Nothing in this range.",
     timelineHelp: "Hover a bar for its times and why it ended; a red dot: a lease revoked at a renew.",
     heatHelp: "For each machine, each job: green while it could take the job, grey while not (hover for the reasons). From a start of tasukeai, its first look.",
@@ -75,9 +76,10 @@ const MSG = {
     tiles_machines: "機械", tiles_leases: "Leases", tiles_holds: "Holds", tiles_errors: "collect の失敗",
     unknown: "不明",
     signals: "Signals", range: "範囲", allSignals: "すべての signal",
-    chartHelp: "ドラッグで拡大、ダブルクリックで戻す。凡例に cursor の位置の値が出ます。",
+    chartHelp: "ドラッグで拡大、ダブルクリックで戻す。凡例に cursor の位置の値が出ます（グラフの外では最新の値）。",
     noHistory: "この範囲に履歴はありません。", checkNoHistory: "HTTP check の signal なので、履歴はありません。",
     checksNoHistory: "HTTP check の signal（履歴なし）",
+    time: "時刻", layout: "並べ方", layout_overlay: "重ねる", layout_split: "機械ごとに並べる",
     timeline: "Timeline", usableOverTime: "使えるかの移り変わり", noSpans: "この範囲には何もありません。",
     timelineHelp: "帯にマウスを乗せると、時刻と終わり方が出ます。赤い点: renew のときに revoke された lease。",
     heatHelp: "機械ごと・job ごとに、受けられた間は緑、受けられなかった間は灰（マウスを乗せると理由）。tasukeai が起動して最初に見たときから。",
@@ -429,14 +431,22 @@ function drawThresholds(u, name, ths, strip) {
   ctx.restore();
 }
 
+// The legend at the last time that has a value in some series
+function showLatest(u) {
+  const xs = u.data[0];
+  for (let i = xs.length - 1; i >= 0; i--) {
+    if (u.data.slice(1).some(ys => ys[i] != null)) { u.setLegend({ idx: i }, false); return; }
+  }
+}
+
 // One signal over time with uPlot: one line per series (machines), aligned on the times of the range query
 // (x: local time). Drag to zoom, double-click to zoom out; cursors of every chart move together; the legend under
 // the chart reads the values at the cursor. A refresh keeps a zoom.
-function TimeChart({ name, series, height = 150, ths = [], strip = false }) {
+function TimeChart({ name, series, height = 150, ths = [], strip = false, yr = null, compact = false }) {
   const box = useRef(null), plot = useRef(null);
   const xs = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b);
   const data = [xs, ...series.map(s => { const m = new Map(s.points); return xs.map(x => (m.has(x) ? scaleSignal(name, m.get(x)) : null)); })];
-  const shape = series.map(s => s.label).join() + "|" + height + "|" + JSON.stringify(ths) + strip;
+  const shape = series.map(s => s.label).join() + "|" + height + "|" + JSON.stringify(ths) + strip + "|" + yr + compact + lang;
   useEffect(() => {
     if (!box.current || !window.uPlot) return;
     const axis = { stroke: css("--muted"), grid: { stroke: css("--line"), width: 1 }, ticks: { show: false } };
@@ -445,21 +455,26 @@ function TimeChart({ name, series, height = 150, ths = [], strip = false }) {
       cursor: { sync: { key: "tasukeai" }, points: { size: 8 } },
       // the bounds stay in view, so a line far from the data is still drawn
       scales: { y: { range: (_, lo, hi) => {
-        const vs = [lo, hi, ...ths.map(th => scaleSignal(name, th.v))].filter(Number.isFinite);
+        const vs = [...(yr || [lo, hi]), ...ths.map(th => scaleSignal(name, th.v))].filter(Number.isFinite);
         let a = Math.min(...vs), b = Math.max(...vs);
         if (a === b) { a -= 1; b += 1; }
         const pad = (b - a) * 0.08;
         return [a - pad, b + pad];
       } } },
-      hooks: { draw: [u => ths.length && drawThresholds(u, name, ths, strip)] },
-      legend: { live: true },
-      axes: [axis, { ...axis, size: 52, values: (_, ts) => ts.map(v => tick(name, v)) }],
-      series: [{ value: (_, v) => (v == null ? "–" : new Date(v * 1000).toLocaleString()) },
+      hooks: {
+        draw: [u => ths.length && drawThresholds(u, name, ths, strip)],
+        // with the cursor away, the legend reads the latest values instead of dashes
+        ready: [showLatest], setCursor: [u => u.cursor.idx == null && showLatest(u)],
+      },
+      legend: { show: !compact, live: true },
+      axes: compact ? [{ ...axis, show: false }, { ...axis, size: 52, values: (_, ts) => ts.map(v => tick(name, v)), splits: (u, _, lo, hi) => (yr ? yr : [lo, hi]) }]
+        : [axis, { ...axis, size: 52, values: (_, ts) => ts.map(v => tick(name, v)) }],
+      series: [{ label: t("time"), value: (_, v) => (v == null ? "–" : new Date(v * 1000).toLocaleString()) },
         ...series.map(s => ({ label: s.label, stroke: s.color, width: 2, points: { show: false },
           value: (_, v) => (v == null ? "–" : tick(name, v) + (unitOf(name) ? " " + unitOf(name) : "")) }))],
     }, data, box.current);
     plot.current = u;
-    const ro = new ResizeObserver(() => u.setSize({ width: box.current.clientWidth, height }));
+    const ro = new ResizeObserver(() => box.current && u.setSize({ width: box.current.clientWidth, height }));
     ro.observe(box.current);
     return () => { ro.disconnect(); u.destroy(); plot.current = null; };
   }, [shape]);
@@ -469,33 +484,53 @@ function TimeChart({ name, series, height = 150, ths = [], strip = false }) {
     // zoomed in when the shown x range is narrower than the data's: keep it on a refresh
     const zoomed = u.data[0].length > 1 && (u.scales.x.min > u.data[0][0] + 1 || u.scales.x.max < u.data[0][u.data[0].length - 1] - 1);
     u.setData(data, !zoomed);
+    if (u.cursor.idx == null) showLatest(u);
   });
   return html`<div ref=${box} class="chart"></div>`;
 }
 
-function ChartCard({ title, href, name, series, height, note, ths = [], strip = false }) {
+function ChartCard({ title, href, name, series, height, note, ths = [], strip = false, split = false, thsOf = null }) {
+  const has = series.some(s => s.points.length > 1);
+  let body;
+  if (!has) body = html`<p class="empty small">${note || t("noHistory")}</p>`;
+  else if (split && series.length > 1) {
+    // small multiples: one row per machine, the same y range on every row, so rows compare by height
+    const vs = series.flatMap(s => s.points.map(p => scaleSignal(name, p[1])));
+    const yr = [Math.min(...vs), Math.max(...vs)];
+    const rowH = Math.max(46, Math.round((height || 150) / series.length));
+    body = html`<div class="sm">${series.map(s => { const last = s.points.length ? s.points[s.points.length - 1][1] : null;
+      return html`<div class="sm-row"><div class="sm-name"><span><span class="sw" style=${"background:" + s.color}></span>${s.label}</span>
+        <span class="num">${fmtSignal(name, last)}</span></div>
+        <${TimeChart} name=${name} series=${[s]} height=${rowH} ths=${thsOf ? thsOf(s.label) : ths} yr=${yr} compact=${true} /></div>`; })}</div>`;
+  } else body = html`<${TimeChart} name=${name} series=${series} height=${height} ths=${ths} strip=${strip} />`;
   return html`<div class="card chart-card"><div class="card-head">
       ${href ? html`<a href=${href}><b>${title}</b></a>` : html`<b>${title}</b>`}<span class="muted">${unitOf(name)}</span></div>
-    ${series.some(s => s.points.length > 1) ? html`<${TimeChart} name=${name} series=${series} height=${height} ths=${ths} strip=${strip} />`
-      : html`<p class="empty small">${note || t("noHistory")}</p>`}
+    ${body}
     ${ths.length ? html`<ul class="ths">${ths.map(th => html`<li><span class="th-mark"></span><b>${th.kind === "min" ? "≥" : "≤"} ${fmtSignal(name, th.v)}</b>
       <span class="muted">${th.jobs ? th.jobs.join(", ") : t("everyJob")}${th.machine ? " · " + th.machine : ""}</span>${th.because ? html` <span>${th.because}</span>` : null}</li>`)}</ul>` : null}</div>`;
 }
 
 // #signals: every signal, each machine a line; #signals/<name>: one signal, larger
+let layout = storageGet("tasukeai.layout") === "split" ? "split" : "overlay";
+function LayoutPicker({ value, onChange }) {
+  return html`<div class="seg" role="group" aria-label=${t("layout")}>${["overlay", "split"].map(k =>
+    html`<button class=${k === value ? "on" : ""} aria-pressed=${k === value} onClick=${() => { layout = k; storageSet("tasukeai.layout", k); onChange(k); }}>${t("layout_" + k)}</button>`)}</div>`;
+}
+
 function Signals({ d, id }) {
   const names = machineNames(d);
   const [r, setR] = useState(range);
+  const [lay, setLay] = useState(layout);
   const h = useHistory(names, r, r <= 3600 ? 30000 : 120000);
   if (!h.data) return html`<${RangePicker} value=${r} onChange=${setR} /><p class="muted">${t("loading")}</p>`;
   const signals = [...new Set(Object.keys(h.data).map(k => k.split("|")[1]))].sort();
   const seriesOf = s => names.filter(m => h.data[m + "|" + s]).map(m => ({ label: m, color: colorOf(d, m), points: h.data[m + "|" + s] }));
   const checks = [...new Set(h.none.map(x => x.signal))].sort();
   return html`
-    <div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><span class="help">${t("chartHelp")}</span></div>
-    ${id ? html`<${ChartCard} title=${id} name=${id} series=${seriesOf(id)} height=${360} ths=${thresholdsFor(d, id, null)} />
+    <div class="toolbar"><${RangePicker} value=${r} onChange=${setR} /><${LayoutPicker} value=${lay} onChange=${setLay} /><span class="help">${t("chartHelp")}</span></div>
+    ${id ? html`<${ChartCard} title=${id} name=${id} series=${seriesOf(id)} height=${360} ths=${thresholdsFor(d, id, null)} split=${lay === "split"} thsOf=${m => thresholdsFor(d, id, m)} />
         <p><a href="#signals">← ${t("allSignals")}</a></p>`
-      : html`<div class="cards charts">${signals.map(s => html`<${ChartCard} title=${s} href=${"#signals/" + enc(s)} name=${s} series=${seriesOf(s)} ths=${thresholdsFor(d, s, null)} />`)}</div>`}
+      : html`<div class="cards charts">${signals.map(s => html`<${ChartCard} title=${s} href=${"#signals/" + enc(s)} name=${s} series=${seriesOf(s)} ths=${thresholdsFor(d, s, null)} split=${lay === "split"} thsOf=${m => thresholdsFor(d, s, m)} />`)}</div>`}
     ${checks.length && !id ? html`<p class="help">${t("checksNoHistory")}: ${checks.join(", ")}</p>` : null}
     ${h.errors.length ? html`<details class="errors"><summary>${t("errorsN", h.errors.length)}</summary><ul>${h.errors.map(e => html`<li>${e}</li>`)}</ul></details>` : null}`;
 }
@@ -582,7 +617,7 @@ function PlotBox({ make, deps }) {
   const box = useRef(null);
   const [w, setW] = useState(0);
   useEffect(() => {
-    const ro = new ResizeObserver(() => setW(box.current.clientWidth));
+    const ro = new ResizeObserver(() => box.current && setW(box.current.clientWidth));
     ro.observe(box.current);
     return () => ro.disconnect();
   }, []);
