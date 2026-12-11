@@ -116,7 +116,8 @@ revoked or run out). With `[state] path`, events are appended to a JSON Lines fi
 (`state.json` -> `state.events.jsonl`), so saving the state does not rewrite them; the file is rewritten with the kept
 events only once it holds as many old lines as kept ones (and at least 1000). A line that does not parse (a crash in
 the middle of an append) is skipped when the file is read at start. Without a state file, events are kept in memory.
-An event is about 120 bytes.
+An event is about 120 bytes. Measured with 4 machines and 9 jobs over an evening hour: 12 events, so 7 days at that
+rate are about 2,000 events and 250 KB.
 
 ## Holds
 
