@@ -5,7 +5,7 @@
 //! failed request is reported in `errors` and its signal is unknown too. An HTTP check that fails gives 0, since "does
 //! not answer" is itself the information a check is for.
 
-use crate::config::{Check, Config};
+use crate::config::{model_signal, Check, Config, Models};
 use crate::decide::{Signals, Snapshot};
 use serde::Serialize;
 use std::time::Duration;
@@ -128,6 +128,23 @@ pub fn run_check(c: &Check, default_timeout_ms: u64) -> Result<f64, String> {
     }
 }
 
+/// The names of the models a machine serves (see `Models`).
+pub fn read_models(m: &Models, default_timeout_ms: u64) -> Result<Vec<String>, String> {
+    let resp = agent(m.timeout_ms.unwrap_or(default_timeout_ms))
+        .get(&m.url)
+        .call()
+        .map_err(|e| e.to_string())?;
+    let body: serde_json::Value = resp.into_json().map_err(|e| format!("not JSON: {e}"))?;
+    let list = body
+        .pointer(&m.list)
+        .and_then(|l| l.as_array())
+        .ok_or_else(|| format!("{} is not a list", m.list))?;
+    Ok(list
+        .iter()
+        .filter_map(|e| e.get(&m.field).and_then(|n| n.as_str()).map(str::to_string))
+        .collect())
+}
+
 fn collect_machine(cfg: &Config, name: &str, now: u64) -> (Signals, Vec<String>) {
     let (mut signals, mut errors) = (Signals::new(), Vec::new());
     let queries = cfg.queries_of(name);
@@ -154,6 +171,17 @@ fn collect_machine(cfg: &Config, name: &str, now: u64) -> (Signals, Vec<String>)
                 signals.insert(c.signal.clone(), (v, now));
             }
             Err(e) => errors.push(format!("{name} {}: {e}", c.signal)),
+        }
+    }
+    if let Some(m) = &cfg.machines[name].models {
+        match read_models(m, cfg.metrics.timeout_ms) {
+            Ok(names) => {
+                signals.insert("models".into(), (names.len() as f64, now));
+                for n in names {
+                    signals.insert(model_signal(&n), (1.0, now));
+                }
+            }
+            Err(e) => errors.push(format!("{name} models: {e}")),
         }
     }
     (signals, errors)
@@ -243,6 +271,8 @@ mod tests {
     fn status(path: &str) -> Option<String> {
         match path {
             "/ok" => Some(r#"{"vram_free_mb": 9000, "hot": false}"#.into()),
+            "/v1/models" => Some(r#"{"object": "list", "data": [{"id": "small:1b"}, {"id": "big:12b"}]}"#.into()),
+            "/api/tags" => Some(r#"{"models": [{"name": "tagged:3b"}]}"#.into()),
             _ => None,
         }
     }
@@ -265,6 +295,15 @@ checks = [{{ signal = "status_up", url = "{h}/ok" }},
           {{ signal = "hot", url = "{h}/ok", json = "/hot" }},
           {{ signal = "down", url = "{h}/missing" }},
           {{ signal = "nowhere", url = "http://127.0.0.1:9/" }}]
+models = {{ url = "{h}/v1/models" }}
+[machines.mac]
+priority = 2
+accel = "metal"
+models = {{ url = "{h}/api/tags", list = "/models", field = "name" }}
+[machines.off]
+priority = 3
+accel = "metal"
+models = {{ url = "http://127.0.0.1:9/v1/models" }}
 "#
         ))
         .unwrap();
@@ -278,6 +317,18 @@ checks = [{{ signal = "status_up", url = "{h}/ok" }},
         assert_eq!(s["hot"].0, 0.0);
         assert_eq!(s["down"].0, 0.0);
         assert_eq!(s["nowhere"].0, 0.0);
+        assert_eq!(s["models"].0, 2.0);
+        assert_eq!(s["model:big:12b"].0, 1.0);
+        assert!(!s.contains_key("model:tagged:3b"));
+        let mac = &got.snapshot["mac"];
+        assert_eq!((mac["models"].0, mac["model:tagged:3b"].0), (1.0, 1.0));
+        let off = &got.snapshot["off"];
+        assert!(off.is_empty(), "models not read = unknown: {off:?}");
+        assert!(
+            got.errors.iter().any(|e| e.starts_with("off models:")),
+            "{:?}",
+            got.errors
+        );
         // the node preset's cpu_busy_ratio and others hit the fake server's 500
         assert!(got.errors.iter().any(|e| e.starts_with("desk cpu_busy_ratio")));
     }

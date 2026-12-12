@@ -27,9 +27,9 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 | `GET /jobs` | the job names and modes, and `stale_after_seconds` (no rules, URLs or other configuration; the rules are `/rules`) |
 | `GET /ui` | the admin page, with `[ui] enabled` ([configuration.md](configuration.md#admin-page)); 404 otherwise |
 | `GET /assess?job=<kind>` | usable machines in order, reasons for the others (no lease); takes rules of the caller like `/rank` |
-| `POST /pick?job=<kind>` | `exclusive`: `{machine, lease, assessment}`; 409 with the reasons when none is free |
-| `POST /spread?job=<kind>&count=N` | `spread`: up to N leases, a machine once per free slot; 409 when none |
-| `GET /rank?job=<kind>[&min.<signal>=x][&max.<signal>=x]` | `rank`: `{machines, endpoints, assessment}`, no lease |
+| `POST /pick?job=<kind>` | `exclusive`: `{machine, lease, assessment}`; 409 with the reasons when none is free; takes rules of the caller like `/rank` |
+| `POST /spread?job=<kind>&count=N` | `spread`: up to N leases, a machine once per free slot; 409 when none; takes rules of the caller like `/rank` |
+| `GET /rank?job=<kind>[&model=<name>][&min.<signal>=x][&max.<signal>=x]` | `rank`: `{machines, endpoints, assessment}`, no lease |
 | `GET /leases` | the leases that have not run out |
 | `POST /leases/<id>/renew` | assess the machine again, then extend the lease by its job's `lease_seconds`; 409 `{error: "revoked", lease, reasons}` (and the lease dropped) when the machine no longer passes; 404 when there is no such lease |
 | `DELETE /leases/<id>` | give the machine back |
@@ -83,9 +83,16 @@ servers) can tell "known but not usable now" from "not known to tasukeai".
 
 ## Rules of the caller
 
-`/rank` and `/assess` take extra rules for one decision as query parameters, `min.<signal>=<number>` and
-`max.<signal>=<number>` (e.g. `min.vram_free_gb=10` for a model that needs 10 GB). Like configured rules, a missing or
-stale signal fails them; the reason ends in `(asked by the caller)`.
+`/pick`, `/spread`, `/rank` and `/assess` take extra rules for one decision as query parameters:
+
+- `min.<signal>=<number>` and `max.<signal>=<number>` (e.g. `min.vram_free_gb=10` for a model that needs 10 GB); the
+  reason ends in `(asked by the caller)`.
+- `model=<name>`: a machine that serves that model, by its `models` list ([configuration.md](configuration.md#signals));
+  the reason reads `model:<name> unknown (the model is not on this machine)`.
+
+Like configured rules, a missing or stale signal fails them. They count for that decision only: a renew assesses the
+machine without them (a model is not expected to leave a machine while it is lent; if it does, the caller's request
+fails there).
 
 ## Order
 

@@ -10,6 +10,7 @@
 
 use crate::config::Config;
 use crate::config::Order;
+use crate::config::Rule;
 use crate::decide::{assess, pick_by, spread_by, Assessment, DecideError, Hold, Lease, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -315,20 +316,22 @@ impl Leases {
         snap: &Snapshot,
         now: u64,
     ) -> Result<(Option<Lease>, Assessment), DecideError> {
-        self.pick_by(cfg, job, snap, None, now)
+        self.pick_by(cfg, job, snap, &[], None, now)
     }
 
-    /// `pick` in a given order (None: the job's own).
+    /// `pick` with rules of the caller on top (e.g. the model the job needs), in a given order (None: the job's own).
+    /// A renew does not look at those rules again.
     pub fn pick_by(
         &mut self,
         cfg: &Config,
         job: &str,
         snap: &Snapshot,
+        extra: &[Rule],
         order: Option<Order>,
         now: u64,
     ) -> Result<(Option<Lease>, Assessment), DecideError> {
         self.prune(now);
-        let (m, a) = pick_by(cfg, job, snap, &self.list, &self.holds, order, now)?;
+        let (m, a) = pick_by(cfg, job, snap, &self.list, &self.holds, extra, order, now)?;
         Ok((m.map(|m| self.take(cfg, job, &m, now)), a))
     }
 
@@ -341,21 +344,23 @@ impl Leases {
         snap: &Snapshot,
         now: u64,
     ) -> Result<(Vec<Lease>, Assessment), DecideError> {
-        self.spread_by(cfg, job, count, snap, None, now)
+        self.spread_by(cfg, job, count, snap, &[], None, now)
     }
 
-    /// `spread` in a given order (None: the job's own).
+    /// `spread` with rules of the caller on top, in a given order (None: the job's own).
+    #[allow(clippy::too_many_arguments)]
     pub fn spread_by(
         &mut self,
         cfg: &Config,
         job: &str,
         count: u32,
         snap: &Snapshot,
+        extra: &[Rule],
         order: Option<Order>,
         now: u64,
     ) -> Result<(Vec<Lease>, Assessment), DecideError> {
         self.prune(now);
-        let (ms, a) = spread_by(cfg, job, count, snap, &self.list, &self.holds, order, now)?;
+        let (ms, a) = spread_by(cfg, job, count, snap, &self.list, &self.holds, extra, order, now)?;
         Ok((ms.iter().map(|m| self.take(cfg, job, m, now)).collect(), a))
     }
 

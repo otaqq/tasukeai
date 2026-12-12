@@ -50,6 +50,12 @@ flowchart LR
 - **queries**: PromQL for one machine, `queries = { idle_seconds = '...' }`.
 - **checks**: `checks = [{ signal, url, timeout_ms?, json? }]`. The signal is 1 when the URL answers 2xx in time, else
   0; with `json`, it is the number at that JSON pointer in the answer.
+- **models**: `models = { url, list?, field?, timeout_ms? }`, the models the machine serves, read with the other
+  signals from a JSON list of objects: an OpenAI-compatible `/v1/models` by default (`list = "/data"`, `field =
+  "id"`), or e.g. Ollama's `/api/tags` with `list = "/models"`, `field = "name"`. Each model gives the signal
+  `model:<name>` = 1 and their number the signal `models`. A caller asks for a machine that has a model with
+  `model=<name>` (see [api.md](api.md#rules-of-the-caller)); a machine whose list was not read, or has no `models`, is
+  unknown and not offered for it.
 
 `{instance}` in an expression becomes the machine's `instance` label (default: the machine's name).
 
@@ -94,7 +100,7 @@ differently; check what they store and write your own preset if needed. A runnab
 | `vram_gb`, `ram_gb` | `0` | Installed memory (static; what is usable now is a signal) |
 | `jobs` | none | Jobs installed here, with slots: `{ extract = 2, chat = 1 }` |
 | `instance` | the name | The `instance` label of its metrics |
-| `presets`, `queries`, `checks` | none | Its signals (above) |
+| `presets`, `queries`, `checks`, `models` | none | Its signals (above) |
 | `rules` | none | Owner rules (below) |
 | `endpoints` | none | Named addresses of its services: `{ llm = "http://desk:11434/v1" }` |
 | `watts` | none | Power while working, measured once; for jobs ordered by energy (see "Order") |
@@ -132,8 +138,8 @@ rules = [{ signal = "up", min = 1 },
          { signal = "idle_seconds", min = 600, because = "someone is using it", jobs = ["extract", "train"] }]
 ```
 
-Rules come from three places: the machine (owner rules), the job, and the caller for one decision (`min.<signal>` /
-`max.<signal>` query parameters of `/rank` and `/assess`, see [api.md](api.md)).
+Rules come from three places: the machine (owner rules), the job, and the caller for one decision (`min.<signal>`,
+`max.<signal>` and `model` query parameters of `/pick`, `/spread`, `/rank` and `/assess`, see [api.md](api.md)).
 
 ## How a decision is made
 

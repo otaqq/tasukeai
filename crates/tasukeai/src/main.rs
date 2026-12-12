@@ -29,15 +29,26 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tasukeai_core::{
-    assess, assess_by, collect, events_path, history, rank_by, Collected, Config, Leases, Order, RenewError, Rule,
-    EVENT_SECONDS,
+    assess, assess_by, collect, events_path, history, model_signal, rank_by, Collected, Config, Leases, Order,
+    RenewError, Rule, EVENT_SECONDS,
 };
 
 /// Rules of the caller for one decision, from the query: min.<signal>=<number>, max.<signal>=<number> (e.g. the free
-/// VRAM a model needs: min.vram_free_gb=10). Like configured rules, a missing or stale signal fails them.
+/// VRAM a model needs: min.vram_free_gb=10), and model=<name> (a machine that serves that model; see `Models`). Like
+/// configured rules, a missing or stale signal fails them.
 fn caller_rules(params: &HashMap<String, String>) -> Result<Vec<Rule>, String> {
     let mut out = Vec::new();
     for (k, v) in params {
+        if k == "model" {
+            out.push(Rule {
+                signal: model_signal(v),
+                min: Some(1.0),
+                max: None,
+                because: Some("the model is not on this machine".into()),
+                jobs: None,
+            });
+            continue;
+        }
         let (signal, is_min) = match (k.strip_prefix("min."), k.strip_prefix("max.")) {
             (Some(s), _) => (s, true),
             (_, Some(s)) => (s, false),
@@ -461,12 +472,21 @@ async fn assess_job(
     }
 }
 
-/// POST /pick?job=: one machine and its lease; 409 with the reasons when none can take it.
-async fn pick_job(State(app): State<Arc<App>>, Query(q): Query<JobQuery>) -> Response {
+/// POST /pick?job=[&model=][&min.<signal>=x][&max.<signal>=x]: one machine and its lease; 409 with the reasons when
+/// none can take it. The caller's rules count for this pick only (a renew does not look at them again).
+async fn pick_job(
+    State(app): State<Arc<App>>,
+    Query(q): Query<JobQuery>,
+    Query(all): Query<HashMap<String, String>>,
+) -> Response {
+    let extra = match caller_rules(&all) {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
     let c = app.signals().await;
     let result = {
         let mut book = app.leases.lock().unwrap();
-        let r = book.pick_by(&app.cfg, &q.job, &c.snapshot, q.order, now());
+        let r = book.pick_by(&app.cfg, &q.job, &c.snapshot, &extra, q.order, now());
         if matches!(r, Ok((Some(_), _))) {
             app.save(&mut book);
         }
@@ -479,12 +499,21 @@ async fn pick_job(State(app): State<Arc<App>>, Query(q): Query<JobQuery>) -> Res
     }
 }
 
-/// POST /spread?job=&count=: up to count leases (a machine once per slot); 409 when none.
-async fn spread_job(State(app): State<Arc<App>>, Query(q): Query<JobQuery>) -> Response {
+/// POST /spread?job=&count=[&model=][&min.<signal>=x][&max.<signal>=x]: up to count leases (a machine once per slot);
+/// 409 when none.
+async fn spread_job(
+    State(app): State<Arc<App>>,
+    Query(q): Query<JobQuery>,
+    Query(all): Query<HashMap<String, String>>,
+) -> Response {
+    let extra = match caller_rules(&all) {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
     let c = app.signals().await;
     let result = {
         let mut book = app.leases.lock().unwrap();
-        let r = book.spread_by(&app.cfg, &q.job, q.count, &c.snapshot, q.order, now());
+        let r = book.spread_by(&app.cfg, &q.job, q.count, &c.snapshot, &extra, q.order, now());
         if matches!(&r, Ok((ls, _)) if !ls.is_empty()) {
             app.save(&mut book);
         }
@@ -1225,6 +1254,71 @@ endpoint = "llm"
         assert!(parse_key(Ok("".into())).is_err(), "set but empty: refuse to start");
         assert!(parse_key(Ok("  ".into())).is_err());
         assert!(same_key(b"abc", b"abc") && !same_key(b"abc", b"abd") && !same_key(b"abc", b"ab"));
+    }
+
+    /// A server that answers every request with this JSON body.
+    fn fake_json(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in l.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pick_a_machine_that_has_the_model() {
+        let a = fake_json(r#"{"data": [{"id": "small:1b"}]}"#);
+        let b = fake_json(r#"{"data": [{"id": "small:1b"}, {"id": "big:12b"}]}"#);
+        let base = server_with(
+            &format!(
+                "[machines.a]\npriority = 1\naccel = \"metal\"\njobs = {{ eval = 1, fill = 2 }}\n\
+                 models = {{ url = \"{a}/v1/models\" }}\n\
+                 [machines.b]\npriority = 2\naccel = \"metal\"\njobs = {{ eval = 1, fill = 2 }}\n\
+                 models = {{ url = \"{b}/v1/models\" }}\n\
+                 [machines.c]\npriority = 3\naccel = \"metal\"\njobs = {{ eval = 1 }}\n\
+                 [jobs.eval]\nmode = \"exclusive\"\n[jobs.fill]\nmode = \"spread\"\n"
+            ),
+            None,
+        )
+        .await;
+        tokio::task::spawn_blocking(move || {
+            let (s, v) = call("POST", &format!("{base}/pick?job=eval&model=big:12b"));
+            assert_eq!((s, v["machine"].as_str()), (200, Some("b")), "{v}");
+            let why = v["assessment"]["rejected"].to_string();
+            assert!(
+                why.contains("model:big:12b unknown (the model is not on this machine)"),
+                "{why}"
+            );
+            let id = v["lease"]["id"].as_str().unwrap().to_string();
+            // b is taken and nobody else has the model (c reads no models: unknown), so the next one waits
+            assert_eq!(call("POST", &format!("{base}/pick?job=eval&model=big:12b")).0, 409);
+            // a renew does not ask for the model again
+            assert_eq!(call("POST", &format!("{base}/leases/{id}/renew")).0, 200);
+            let (s, v) = call("POST", &format!("{base}/spread?job=fill&count=4&model=small:1b"));
+            let on: Vec<_> = v["leases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["machine"].clone())
+                .collect();
+            assert_eq!((s, on), (200, vec![json!("a"), json!("a")]), "b is held by eval: {v}");
+            let (_, v) = call("GET", &format!("{base}/assess?job=eval&model=small:1b&min.models=2"));
+            assert_eq!(v["usable"], json!([]), "a has 1 model, b is leased: {v}");
+            assert_eq!(call("POST", &format!("{base}/pick?job=eval&min.models=x")).0, 400);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]

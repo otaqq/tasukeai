@@ -8,7 +8,9 @@ pub mod decide;
 pub mod leases;
 
 pub use collect::{collect, history, Collected};
-pub use config::{Check, Config, ConfigError, Job, Machine, Metrics, Mode, Order, Rule, State, Ui};
+pub use config::{
+    model_signal, Check, Config, ConfigError, Job, Machine, Metrics, Mode, Models, Order, Rule, State, Ui,
+};
 pub use decide::{
     assess, assess_by, assess_with, pick, pick_by, rank, rank_by, rank_with, spread, spread_by, Assessment, Candidate,
     DecideError, Hold, Lease, Rejected, Signals, Snapshot,
@@ -294,7 +296,7 @@ mode = "rank"
             ["mini", "desk"]
         );
         // urgent work asks for the priority order for one request
-        let (m, a) = pick_by(&cfg, "train", &s, &[], &[], Some(Order::Priority), NOW).unwrap();
+        let (m, a) = pick_by(&cfg, "train", &s, &[], &[], &[], Some(Order::Priority), NOW).unwrap();
         assert_eq!((m.as_deref(), a.order), (Some("desk"), Order::Priority));
         // a job without order keeps priority; energy can still be asked for (machines without seconds follow)
         assert_eq!(rank(&cfg, "chat", &s, &[], NOW).unwrap().0, ["desk", "mini", "laptop"]);

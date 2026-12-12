@@ -75,6 +75,36 @@ pub struct Check {
     pub json: Option<String>,
 }
 
+/// Where to read the models a machine serves: a JSON list of objects, e.g. an OpenAI-compatible /v1/models
+/// (`{"data": [{"id": ...}]}`, the default) or Ollama's /api/tags (list = "/models", field = "name"). Read with
+/// the other signals; each model gives the signal `model:<name>` = 1 and their number the signal `models`, so a
+/// request can ask for a machine that has a model (`model=<name>`).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Models {
+    pub url: String,
+    /// JSON pointer to the list.
+    #[serde(default = "default_models_list")]
+    pub list: String,
+    /// The field of each entry that holds the model's name.
+    #[serde(default = "default_models_field")]
+    pub field: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+fn default_models_list() -> String {
+    "/data".into()
+}
+
+fn default_models_field() -> String {
+    "id".into()
+}
+
+/// The signal that is 1 on a machine serving `model` (see `Models`).
+pub fn model_signal(model: &str) -> String {
+    format!("model:{model}")
+}
+
 /// Where signals come from: a Prometheus-compatible query API (Prometheus, VictoriaMetrics, Thanos ...).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Metrics {
@@ -134,6 +164,9 @@ pub struct Machine {
     pub queries: BTreeMap<String, String>,
     #[serde(default)]
     pub checks: Vec<Check>,
+    /// Where to read the models it serves (see `Models`).
+    #[serde(default)]
+    pub models: Option<Models>,
     /// Named addresses of services on this machine, e.g. llm = "http://desk:11434/v1". A job that names one gets
     /// its URL with each lease (and in rank answers), so callers keep no address table of their own.
     #[serde(default)]

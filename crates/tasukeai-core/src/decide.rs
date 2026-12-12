@@ -273,21 +273,23 @@ pub fn pick(
     holds: &[Hold],
     now: u64,
 ) -> Result<(Option<String>, Assessment), DecideError> {
-    pick_by(cfg, job, snap, leases, holds, None, now)
+    pick_by(cfg, job, snap, leases, holds, &[], None, now)
 }
 
-/// `pick` in a given order (None: the job's own).
+/// `pick` with rules of the caller on top (see `assess_with`) in a given order (None: the job's own).
+#[allow(clippy::too_many_arguments)]
 pub fn pick_by(
     cfg: &Config,
     job: &str,
     snap: &Snapshot,
     leases: &[Lease],
     holds: &[Hold],
+    extra: &[Rule],
     order: Option<Order>,
     now: u64,
 ) -> Result<(Option<String>, Assessment), DecideError> {
     expect_mode(cfg, job, Mode::Exclusive)?;
-    let a = assess_by(cfg, job, snap, leases, holds, &[], order, now)?;
+    let a = assess_by(cfg, job, snap, leases, holds, extra, order, now)?;
     Ok((a.usable.first().map(|c| c.machine.clone()), a))
 }
 
@@ -301,10 +303,10 @@ pub fn spread(
     holds: &[Hold],
     now: u64,
 ) -> Result<(Vec<String>, Assessment), DecideError> {
-    spread_by(cfg, job, count, snap, leases, holds, None, now)
+    spread_by(cfg, job, count, snap, leases, holds, &[], None, now)
 }
 
-/// `spread` in a given order (None: the job's own).
+/// `spread` with rules of the caller on top (see `assess_with`) in a given order (None: the job's own).
 #[allow(clippy::too_many_arguments)]
 pub fn spread_by(
     cfg: &Config,
@@ -313,11 +315,12 @@ pub fn spread_by(
     snap: &Snapshot,
     leases: &[Lease],
     holds: &[Hold],
+    extra: &[Rule],
     order: Option<Order>,
     now: u64,
 ) -> Result<(Vec<String>, Assessment), DecideError> {
     expect_mode(cfg, job, Mode::Spread)?;
-    let a = assess_by(cfg, job, snap, leases, holds, &[], order, now)?;
+    let a = assess_by(cfg, job, snap, leases, holds, extra, order, now)?;
     let mut out = Vec::new();
     for c in &a.usable {
         for _ in 0..c.free_slots {
