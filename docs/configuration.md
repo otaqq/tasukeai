@@ -233,6 +233,9 @@ own, such as a small persistent volume.
 enabled = true
 ```
 
+The icon (`crates/tasukeai/ui/icon.svg`, the tab's and the header's) is two hands hooked into each other: *tasukeai*,
+helping each other.
+
 A read-only page at `/ui`, in English or Japanese (the browser's language, or the one chosen in the header, kept in
 the browser). A side menu groups the pages (now: Overview, Jobs, Machines, Signals; records: Timeline, Leases, Holds); below 800 px it
 folds into a bar on top. A sticky header shows where you are, the language, the refresh switch and the time of the last

@@ -21,7 +21,7 @@ a:hover { text-decoration: underline; }
 /* A sticky header and footer across the page, a side menu between them; below 800px the menu folds into a bar */
 header.top { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 12px; min-height: var(--head);
   padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
-header.top .brand { font-size: 17px; letter-spacing: .02em; width: 172px; flex: none; color: var(--fg); font-weight: 600; }
+header.top .brand { display: flex; align-items: center; gap: 8px; font-size: 17px; letter-spacing: .02em; width: 172px; flex: none; color: var(--fg); font-weight: 600; }
 header.top .where { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 header.top .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: 12px; }
 .shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: calc(100vh - var(--head) - var(--foot)); }

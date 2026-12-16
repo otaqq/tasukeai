@@ -402,6 +402,7 @@ const CSS: &str = "text/css; charset=utf-8";
 const UI_FILES: &[(&str, &str, &str)] = &[
     ("app.mjs", JS, include_str!("../ui/app.mjs")),
     ("style.css", CSS, include_str!("../ui/style.css")),
+    ("icon.svg", "image/svg+xml", include_str!("../ui/icon.svg")),
     ("vendor/preact.mjs", JS, include_str!("../ui/vendor/preact.mjs")),
     (
         "vendor/preact-hooks.mjs",
@@ -1154,6 +1155,7 @@ endpoint = "llm"
             for f in [
                 "app.mjs",
                 "style.css",
+                "icon.svg",
                 "vendor/preact.mjs",
                 "vendor/preact-hooks.mjs",
                 "vendor/htm.mjs",

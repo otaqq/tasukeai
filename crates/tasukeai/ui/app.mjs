@@ -738,7 +738,7 @@ function App() {
   }
   return html`
     <header class="top">
-      <a class="brand" href="#overview">tasukeai</a>
+      <a class="brand" href="#overview"><img src="ui/icon.svg" alt="" width="28" height="28" />tasukeai</a>
       <span class="where">${where}</span>
       <div class="settings">
         <label><input type="checkbox" checked=${auto} onChange=${e => { setAuto(e.target.checked); storageSet("tasukeai.auto", e.target.checked ? "1" : "0"); }} /> ${t("refresh")}</label>
