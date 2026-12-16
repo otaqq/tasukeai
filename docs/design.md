@@ -1,11 +1,12 @@
-# tasukeai — design notes (draft)
+# tasukeai — design notes
 
 *tasukeai* (助け合い) is Japanese for "helping each other". tasukeai decides **which machine should take a piece of
 work now**, among machines that also have other lives: a desktop someone plays games on, a laptop that leaves the
 house, a mini PC that runs hot. It does not run the work. It answers the question, with reasons, to whatever runs
 it: a workflow engine, a batch script, an LLM proxy.
 
-Status: early. The decision core, signal collection and leases (HTTP and CLI) are built; see the README.
+Status: early. What is built is in the README; how to configure and call it is in [configuration.md](configuration.md)
+and [api.md](api.md). These notes say why it is so.
 
 ## Why
 
@@ -34,7 +35,7 @@ route to healthy inference servers, but know nothing about the machine's owner. 
 | signal | A value about a machine now, read by a PromQL expression or an HTTP check: `up`, `ram_usable_bytes`, `vram_free_bytes`, `gpu_busy_ratio`, `gpu_temp_celsius`, `thermal_state`, `on_ac`, `idle_seconds`, ... Expressions are config, so tasukeai hard-codes no metric names; presets ship for common exporters. |
 | job kind | What a piece of work needs: accelerators, VRAM, RAM, policy overrides, the mode below. |
 | policy | Rules a machine must pass to take work: per machine (owner rules, optionally only for some jobs) and per job (needs), plus rules of the caller for one decision (`min.` / `max.` query parameters, v0.4.0). Each failed rule becomes a human-readable reason. |
-| lease | A short reservation tasukeai keeps after handing out a machine, so that the next decision (before metrics catch up, or while the job loads its model) does not hand it out again. Released by the caller or by timeout. |
+| lease | A short reservation tasukeai keeps after handing out a machine, so that the next decision (before metrics catch up, or while the job loads its model) does not hand it out again. Released by the caller or by timeout. Jobs named in `not_with` are kept off a machine the other has leased. |
 | endpoint | A named address of a service on a machine (e.g. `llm` = its OpenAI-compatible base URL). A job names the endpoint it uses; leases and `rank` answers carry its URL, so callers keep no address table of their own (#13, v0.2.0). |
 | hold | A person keeps a machine out by hand, for every job or for some jobs, with an optional end time and a note ("playing a game until 23:00"). Held machines are not offered; the reason says why (#9, v0.2.0). |
 
@@ -59,6 +60,7 @@ HTTP (JSON):
   check ends the lease with 409), `DELETE /leases/<id>` (the job ended or did not start).
 - `POST /holds` (`{"machine", "job"?, "minutes"?, "note"?}`), `GET /holds`, `DELETE /holds/<id>` — holds by hand.
   Setting a hold does not touch leases already given right away; their next renew is refused.
+- `GET /history`, `GET /events`, `GET /rules` — the past of the signals, what happened, the rules (for the admin page).
 - Planned: `GET /metrics` — tasukeai's own state for Prometheus (decisions, leases, reasons).
 
 CLI (for scripts and workflow engines): `tasukeai pick <kind> --server URL` prints the machine name and the lease id
@@ -105,7 +107,7 @@ tasukeai comes in two forms built from one core:
 
 | Form | What | Good for |
 |---|---|---|
-| **process** | The `tasukeai` binary: the HTTP API above, a CLI, its own `/metrics` | Several callers sharing one view and **one set of leases** (`exclusive`, `spread`): a workflow engine, scripts on different machines, an LLM proxy |
+| **process** | The `tasukeai` binary: the HTTP API above and a CLI | Several callers sharing one view and **one set of leases** (`exclusive`, `spread`): a workflow engine, scripts on different machines, an LLM proxy |
 | **library** | The `tasukeai-core` crate (Rust), later bindings for other languages (Python first, for LLM proxies and workflow engines written in it) | Deciding inside the caller, without a network hop: `rank` in an LLM proxy callback, a single program that places its own workers |
 
 - The core holds everything that decides: configuration, signal collection (PromQL and HTTP checks), rules,
@@ -114,7 +116,7 @@ tasukeai comes in two forms built from one core:
   Independent callers that must not get the same machine should share a process (or, later, a shared lease store).
 - The same configuration file works for both forms.
 
-Planned layout: a Cargo workspace with `crates/tasukeai-core` (library) and `crates/tasukeai` (binary); language
+Layout: a Cargo workspace with `crates/tasukeai-core` (library) and `crates/tasukeai` (binary). Planned: language
 bindings as separate crates/packages on top of the core.
 
 ## Freshness and failure
@@ -126,35 +128,28 @@ bindings as separate crates/packages on top of the core.
 - The work itself still checks what it needs when it starts (for example free VRAM after stopping other services) and
   gives the machine back with a retry code when it does not fit; the caller asks again and gets the next machine.
 
-## Configuration (sketch)
+## Two jobs on one machine
 
-```toml
-[metrics]
-url = "http://prometheus:9090"
-stale_after = "2m"
+Slots are counted per job, so a machine with a slot for each of two jobs takes both. Often that is right (a short job
+next to an idle model server), and when it is not, a rule on a signal cannot prevent it: jobs that start in the same
+second are both placed before any metric moves. Seen with two `spread` jobs on a machine with 16 GB, leased one second
+apart: the rule of one ("no model loaded") took its lease back three minutes later, at its next renew. `not_with` is
+decided from the leases, under the same lock, so there is no gap. It is written on the job, not on the machine: whether
+two pieces of work fit together depends on what they load.
 
-[presets.node]   # PromQL per signal; {instance} is the machine's instance label
-ram_usable_bytes = 'node_memory_MemAvailable_bytes{instance="{instance}"}'
+The first to lease wins; there is no priority between jobs and no queue. Two jobs on the same schedule need different
+hours, or the later one finds its machines taken every time.
 
-[machines.desk]
-priority = 1
-accel = "cuda"
-vram_gb = 12
-signals = ["node", "nvidia"]
-rules = ["idle_seconds >= 600", "gpu_temp_celsius < 80"]
-jobs = { lora-train = 1, extract = 2 }   # slots
+## Rules are fixed kinds, not a language
 
-[jobs.lora-train]
-mode = "exclusive"
-accel = ["cuda"]
-vram_gb = 11
-lease = "30m"
-```
+A rule is a signal with `min` and/or `max`. A tiny expression language was considered and left out: every reason can be
+written from the rule itself, the admin page can draw the bounds on the charts, and what needs arithmetic can do it in
+the PromQL of the signal.
 
 ## Open questions
 
-- Rules: a tiny expression language, or fixed rule kinds with parameters.
 - Leases and holds across restarts: done, a JSON file when `[state] path` is set (see "Configuration and state").
-- Whether `rank` should also learn which machine already has a model loaded (fewer reloads).
+- Whether `rank` should also learn which machine already has a model loaded (fewer reloads). A request can already ask
+  for a machine that *has* the model (`model=<name>`).
 - Power and energy: done as an order (`order = "energy"`, static `watts` and `seconds` measured once; see
   configuration.md "Order"). Open: watts from a live signal instead of a static value.

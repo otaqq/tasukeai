@@ -44,13 +44,14 @@ curl -H "Authorization: Bearer $(cat key)" 'http://127.0.0.1:9660/rank?job=chat'
 
 A lease is a short reservation after a machine is handed out, so the next decision does not hand it out again before
 its metrics catch up or while the work loads its model. A lease of an `exclusive` job holds the whole machine; a
-`spread` lease holds one slot of its own job. Decisions and leases are taken under one lock, so two callers never get
-the same slot.
+`spread` lease holds one slot of its own job, and keeps off the jobs it is not together with (`not_with`,
+[configuration.md](configuration.md#jobs-that-do-not-fit-together)). Decisions and leases are taken under one lock, so
+two callers never get the same slot.
 
 A renew assesses the machine again with the same checks as a new lease (holds, the machine's and the job's rules; the
 holder's own lease and the other leases of the same job on that machine do not count against it). When a check fails
-(its owner came back, it got hot, someone set a hold) the answer is 409 with the reasons and the lease is gone, so a
-caller that renews every few minutes stops sending work there soon after. There is no grace time: one failed check at
+(its owner came back, it got hot, someone set a hold, a `not_with` job has a lease there) the answer is 409 with the
+reasons and the lease is gone, so a caller that renews every few minutes stops sending work there soon after. There is no grace time: one failed check at
 renew time ends the lease. A signal that flickers should get its margin in the rule itself (or in what reports it).
 
 ```mermaid

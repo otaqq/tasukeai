@@ -16,8 +16,9 @@ private subnet, a firewall, or an Ingress restricted to networks you trust. Anyo
 
 - lease machines (`POST /pick`, `/spread`) and give back any lease, also other callers' (`DELETE /leases/<id>`);
 - keep machines out by hand and end any hold (`POST /holds`, `DELETE /holds/<id>`);
-- read every machine's signals (`GET /machines`: idle time, temperatures, free memory) and the endpoints of the
-  machines it hands out.
+- read every machine's signals, now and in the past (`GET /machines`, `/history`: idle time, temperatures, free
+  memory), what happened to it (`GET /events`, with the notes of holds), the rules (`GET /rules`) and the endpoints of
+  the machines it hands out.
 
 So keep it off untrusted networks. The Helm chart has the Ingress disabled by default; enable it only for networks you
 trust.
@@ -33,7 +34,8 @@ rule: when in doubt, a machine is left out rather than handed out.
 
 ## State file
 
-With `[state] path`, leases and holds are written to that JSON file after every change. It holds machine names, job
+With `[state] path`, leases and holds are written to that JSON file after every change, and events are appended to
+`<name>.events.jsonl` next to it. They hold machine names, job
 names, endpoints and the notes of holds, no credentials. Only tasukeai needs to read or write it.
 
 ## Running it

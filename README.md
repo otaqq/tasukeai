@@ -32,13 +32,16 @@ flowchart LR
   plus optional HTTP checks at decision time.
 - **Three modes.** `exclusive` (one heavy job per machine, with a lease), `spread` (N workers over free slots),
   `rank` (usable machines in order, for short requests such as LLM chat).
+- **Jobs that do not fit together.** `not_with` keeps two jobs off the same machine, whichever leases first.
 - **Reasons, not just answers.** Every machine left out says why: `idle_seconds = 120 < 600 (someone is using it)`.
 - **Fail closed.** A machine that stops reporting (off, asleep, away) has unknown signals, and unknown fails its rules.
-- **Small.** A static binary of about 7 MiB using a few MiB of memory; runs on edge devices (x86_64, aarch64) with
+- **A page to look at.** `/ui` (off by default, read-only): machines, jobs, signals over time with the bounds of
+  the rules, and a timeline of leases, holds and why a machine was not usable.
+- **Small.** A static binary of about 8 MiB using a few MiB of memory; runs on edge devices (x86_64, aarch64) with
   systemd, Docker or Kubernetes.
 
-Status: early. The decision core, signal collection, leases, holds and state are built and tested; v0.x may still
-change the configuration.
+Status: early. The decision core, signal collection, leases, holds, state and the admin page are built and tested;
+v0.x may still change the configuration.
 
 ## Quick start
 
@@ -53,8 +56,8 @@ curl -s -X POST 'localhost:9660/pick?job=train'
 
 | | |
 |---|---|
-| [Configuration](docs/configuration.md) | signals, machines, jobs, rules, how a decision is made |
-| [HTTP API and CLI](docs/api.md) | calls, leases, endpoints, holds, scripts |
+| [Configuration](docs/configuration.md) | signals, machines, jobs, rules, how a decision is made, the admin page |
+| [HTTP API and CLI](docs/api.md) | calls, leases, endpoints, holds, history, events, scripts |
 | [Deployment](docs/deployment.md) | binary, systemd, Docker, Kubernetes (Helm), footprint |
 | [Development](docs/development.md) | building, CI, releases |
 | [Security](docs/security.md) | reporting a vulnerability, the trust model, hardening |

@@ -56,6 +56,7 @@ lease_seconds = 1800
 
 [jobs.extract]           # N workers in parallel
 mode = "spread"
+# not_with = ["other-job"]   # never on a machine that is leased for that job, nor the other way round
 lease_seconds = 3600
 endpoint = "llm"
 

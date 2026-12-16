@@ -12,7 +12,7 @@ Each [release](https://github.com/otaqq/tasukeai/releases) has static Linux bina
 x86_64 and aarch64, with `SHA256SUMS`:
 
 ```sh
-v=v0.10.0; t=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl
+v=v0.11.0; t=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl
 curl -fsSLO https://github.com/otaqq/tasukeai/releases/download/$v/tasukeai-$v-$t.tar.gz
 curl -fsSL https://github.com/otaqq/tasukeai/releases/download/$v/SHA256SUMS | sha256sum -c --ignore-missing
 tar -xzf tasukeai-$v-$t.tar.gz && ./tasukeai-$v-$t/tasukeai --version
@@ -92,7 +92,7 @@ config: |
 persistence:
   enabled: true
 EOF
-helm install tasukeai oci://ghcr.io/otaqq/charts/tasukeai --version 0.10.0 -n tasukeai --create-namespace -f values.yaml
+helm install tasukeai oci://ghcr.io/otaqq/charts/tasukeai --version 0.11.0 -n tasukeai --create-namespace -f values.yaml
 ```
 
 ```mermaid
@@ -153,7 +153,7 @@ Under systemd, right after start with one machine (v0.5.0, x86_64): the service'
 (`systemctl show -p MemoryCurrent`). The process RSS is 6.8 MiB, of which 4.3 MiB are pages of the binary itself
 (`RssFile`, shared and dropped first under memory pressure) and 2.4 MiB its own memory (`RssAnon`).
 
-The binary is static (musl), so it needs no libc or other files on the host. In v0.4.1 it is 6.6 MiB on x86_64
-and 6.5 MiB on aarch64 (2.6 MiB as `.tar.gz`). Memory grows with the number of machines, jobs, leases and holds; the
-numbers above are for a small setup, not a limit. Requests of `32Mi` memory and `10m` CPU, with a `128Mi` memory
+The binary is static (musl), so it needs no libc or other files on the host. In v0.11.0 it is 7.8 MiB on x86_64
+(3.0 MiB gzipped), about 0.6 MiB of it the admin page and its libraries. Memory grows with the number of machines,
+jobs, leases and holds; the numbers above are for a small setup, not a limit. Requests of `32Mi` memory and `10m` CPU, with a `128Mi` memory
 limit, leave plenty of headroom.
