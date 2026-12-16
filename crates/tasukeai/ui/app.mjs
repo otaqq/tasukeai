@@ -22,6 +22,7 @@ const MSG = {
     tip_held: "Kept out by hand for every job",
     tip_down: "Its up signal is 0",
     tip_nodata: "Every signal is missing or older than stale_after_seconds",
+    overviewHelp: "Each machine now, from the last collection. Its name opens its page, with the charts and the models it has.",
     machinesHelp: "Each machine now, from the last collection. The small lines show the last hour from the metrics server (signals from HTTP checks: since this page was opened; hover for min and max).",
     jobsHelp: "Which machines can take each job now, and why the others cannot.",
     canTake: "Can take now", nothing: "nothing now", noMachine: "no machine now", couldNotAssess: "could not assess",
@@ -60,6 +61,7 @@ const MSG = {
     tip_held: "手ですべての job から外している",
     tip_down: "up の signal が 0",
     tip_nodata: "どの signal も無いか、stale_after_seconds より古い",
+    overviewHelp: "最後の collect の時点の機械ごとの様子。名前を押すと、その機械のページでグラフと、入っているモデルの一覧を見られます。",
     machinesHelp: "最後の collect の時点の機械ごとの様子。小さな線（sparkline）は、metrics server から取った直近 1 時間です（HTTP check の signal は、このページを開いてから。マウスを乗せると min と max）。",
     jobsHelp: "job ごとに、今どの機械が受けられるか、ほかの機械はなぜ受けられないか。",
     canTake: "今受けられる job", nothing: "今はなし", noMachine: "今は使える機械がない", couldNotAssess: "assess できなかった",
@@ -262,9 +264,10 @@ function Errors({ d }) {
 
 const sparkPts = (h, m, k) => (h && h[m + "|" + k]) || (history[m] || {})[k];
 
-function MachineCard({ d, name, h }) {
+// the values only: the lines are on the Machines and Signals pages, the models by name on the machine's (`models` counts them)
+function MachineCard({ d, name }) {
   const s = machineState(d, name);
-  const sigs = Object.keys(s.sig).sort();
+  const sigs = Object.keys(s.sig).filter(k => !k.startsWith("model:")).sort();
   return html`<div class="card">
     <div class="card-head"><a href=${"#machines/" + enc(name)}><b>${name}</b></a> <${Badge} state=${s.state} /></div>
     ${s.leases.length ? html`<div class="small">${t("leases")}: ${s.leases.map(l => html`<span class="chip lease">${l.job}</span>`)}</div>` : null}
@@ -273,15 +276,13 @@ function MachineCard({ d, name, h }) {
     <table class="sigs">${sigs.map(k => {
       const [v, at] = s.sig[k];
       const age = Math.max(0, d.m.now - at);
-      return html`<tr class=${age > d.stale ? "stale" : ""} title=${`${age} s ${t("ago")}`}><th>${k}</th>
-        <td><${Spark} pts=${sparkPts(h, name, k)} now=${d.m.now} name=${k} /></td><td class="num">${fmtSignal(k, v)}</td></tr>`;
+      return html`<tr class=${age > d.stale ? "stale" : ""} title=${`${k}: ${age} s ${t("ago")}`}><th>${k}</th><td class="num">${fmtSignal(k, v)}</td></tr>`;
     })}</table>
   </div>`;
 }
 
 function Overview({ d }) {
   const names = machineNames(d);
-  const h = useHistory(names, 3600, 60000).data;
   const states = names.map(n => machineState(d, n).state);
   const n = s => states.filter(x => x === s).length;
   return html`
@@ -293,8 +294,8 @@ function Overview({ d }) {
       <div class="tile"><div class=${"tile-n" + ((d.m.errors || []).length ? " warn" : "")}>${(d.m.errors || []).length}</div><div class="muted">${t("tiles_errors")}</div></div>
     </div>
     <h2>${t("machines")}</h2>
-    <p class="help">${t("machinesHelp")}</p>
-    ${names.length ? html`<div class="cards">${names.map(nm => html`<${MachineCard} d=${d} name=${nm} h=${h} />`)}</div>` : html`<p class="empty">${t("noSignals")}</p>`}
+    <p class="help">${t("overviewHelp")}</p>
+    ${names.length ? html`<div class="cards">${names.map(nm => html`<${MachineCard} d=${d} name=${nm} />`)}</div>` : html`<p class="empty">${t("noSignals")}</p>`}
     <${Errors} d=${d} />
     <h2>${t("jobs")}</h2>
     <p class="help">${t("jobsHelp")}</p>

@@ -239,8 +239,9 @@ folds into a bar on top. A sticky header shows where you are, the language, the 
 read; a sticky footer shows the machines by state and the counts of leases, holds and collection errors. The page
 refreshes every 5 s (the switch is kept in the browser).
 
-- **Overview**: the counts; a card per machine with its state, its leases and holds, the jobs it can take now and its
-  signals with a small line each; for each job the usable machines and how many are not.
+- **Overview**: the counts; a card per machine with its state, its leases and holds, the jobs it can take now and the
+  values of its signals (the models only as a count; the charts and the models by name are on its page); for each job
+  the usable machines and how many are not.
 - **Jobs**: for each job the usable machines (with free slots) and why the others are not. `#jobs/<name>`: the order
   used, the usable machines with priority, free slots, energy and endpoint, the reasons of the others, its leases.
 - **Machines**: every signal of every machine with its age (stale ones marked) and a small line. `#machines/<name>`:

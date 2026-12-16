@@ -79,9 +79,10 @@ td.wrap { white-space: normal; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin-bottom: 8px; }
 .tile { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 8px 12px; }
 .tile-n { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; color: var(--fg); }
-table.sigs { border: 0; background: none; min-width: 0; width: 100%; font-size: 12px; }
+table.sigs { border: 0; background: none; min-width: 0; width: 100%; table-layout: fixed; font-size: 12px; }
 table.sigs th, table.sigs td { border: 0; padding: 0 4px 0 0; }
-table.sigs th { font-weight: normal; }
+table.sigs th { font-weight: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.sigs td { width: 84px; }
 .chart { min-height: 130px; color: var(--muted); font-size: 12px; }
 
 /* state badges and dots: green free, blue leased, red held, grey down or no data */
