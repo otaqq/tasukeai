@@ -28,6 +28,10 @@ kubeconform, and the chart's `version` and `appVersion` must match `Cargo.toml`:
 GitHub the Trivy results go to code scanning; on other CI services one issue titled "Security scan: vulnerabilities
 found" holds the report and is closed when a scan comes back clean.
 
+On GitHub, CodeQL (default setup with the extended queries, set in the repository's settings, no file here) checks the
+Rust, the JavaScript and the workflows on the same occasions. Actions not made by GitHub are pinned to a commit, with
+the version in a comment: a tag can be moved to other code. To raise one, take the commit of the new version's tag.
+
 ## Release
 
 A version tag (`v1.2.3`, or `v1.2.3-rc.1` for a pre-release) runs `.github/workflows/release.yml` on GitHub.
