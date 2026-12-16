@@ -205,6 +205,9 @@ pub struct Job {
     /// With the machine's `watts`, the energy for order = "energy".
     #[serde(default)]
     pub seconds: BTreeMap<String, f64>,
+    /// Jobs that must not hold the same machine at the same time as this one (both ways: naming it on one is enough).
+    #[serde(default)]
+    pub not_with: Vec<String>,
 }
 
 impl Job {
@@ -344,6 +347,23 @@ impl Config {
                 return Err(ConfigError::Invalid(format!(
                     "job {name}: order = \"energy\" needs seconds (and watts on the machines)"
                 )));
+            }
+            for other in &j.not_with {
+                if other == name {
+                    return Err(ConfigError::Invalid(format!(
+                        "job {name}: not_with names the job itself (its slots limit that)"
+                    )));
+                }
+                let Some(o) = self.jobs.get(other) else {
+                    return Err(ConfigError::Invalid(format!(
+                        "job {name}: not_with names unknown job {other}"
+                    )));
+                };
+                if j.mode == Mode::Rank || o.mode == Mode::Rank {
+                    return Err(ConfigError::Invalid(format!(
+                        "job {name}: not_with {other}: a rank job takes no lease, so it cannot be kept apart"
+                    )));
+                }
             }
             for r in &j.rules {
                 check_rule(r, &format!("job {name}"), &self.jobs)?;

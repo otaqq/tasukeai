@@ -4,7 +4,7 @@
 
 use crate::config::{Config, Job, Mode, Order, Rule};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The signals of one machine at a moment: name -> (value, unix seconds when it was measured).
 pub type Signals = BTreeMap<String, (f64, u64)>;
@@ -199,6 +199,18 @@ pub fn assess_by(
             .find(|l| l.job != job && cfg.jobs.get(&l.job).map(|o| o.mode) == Some(Mode::Exclusive))
         {
             reasons.push(format!("held by {} (exclusive)", l.job));
+        }
+        // Jobs that do not share a machine (not_with, named on either of the two).
+        let apart: BTreeSet<&str> = live
+            .iter()
+            .map(|l| l.job.as_str())
+            .filter(|o| {
+                j.not_with.iter().any(|n| n == o)
+                    || cfg.jobs.get(*o).is_some_and(|x| x.not_with.iter().any(|n| n == job))
+            })
+            .collect();
+        for other in apart {
+            reasons.push(format!("leased for {other} (not together with {job})"));
         }
         let held = live.iter().filter(|l| l.job == job).count() as u32;
         let free_slots = slots.saturating_sub(held);

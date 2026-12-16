@@ -116,6 +116,7 @@ differently; check what they store and write your own preset if needed. A runnab
 | `lease_seconds` | `600` | How long a lease lasts (renew it for longer work; a renew assesses the machine again) |
 | `endpoint` | none | Which machine endpoint the job uses; leases and `rank` answers carry its URL |
 | `order` | `priority` | How usable machines are ordered: `priority` or `energy` (see "Order") |
+| `not_with` | none | Jobs that never share a machine with this one: `["extract"]` (see "Jobs that do not fit together") |
 | `seconds` | none | Seconds one unit of the job takes on each machine: `{ desk = 3.0, mini = 10.2 }` |
 
 | Mode | For | Answer |
@@ -125,6 +126,23 @@ differently; check what they store and write your own preset if needed. A runnab
 | `rank` | Short requests one at a time (LLM chat) | The usable machines in order, no lease |
 
 A job naming an `endpoint` that a machine with a slot for it lacks is a configuration error.
+
+### Jobs that do not fit together
+
+Slots count the leases of one job only, so a machine with a slot for each of two jobs is given to both at once, even
+when their models do not fit in its memory together. A rule on a signal (say, the number of loaded models) is too late:
+two jobs starting in the same second are both placed before the signal moves. `not_with` decides from the leases:
+
+```toml
+[jobs.ocr]
+mode = "spread"
+not_with = ["extract"]   # a machine leased for extract is not given to ocr, nor the other way round
+```
+
+Naming it on one of the two is enough. The job that leases first keeps the machine; the other gets
+`leased for extract (not together with ocr)` and has to ask again later, so give jobs that start at the same time
+different schedules. A `rank` job takes no lease, so naming one here is a configuration error; keep it apart with a rule
+on a signal.
 
 ## Rules
 
@@ -152,7 +170,7 @@ flowchart TD
     slot -- no --> r["not usable:<br/>the reasons"]
     slot -- yes --> stat{"accel, installed<br/>VRAM and RAM fit?"}
     stat -- no --> r
-    stat -- yes --> lease{"free of an exclusive lease,<br/>and a slot not leased?"}
+    stat -- yes --> lease{"free of an exclusive lease<br/>and of not_with jobs,<br/>and a slot not leased?"}
     lease -- no --> r
     lease -- yes --> hold{"not held by hand?"}
     hold -- no --> r

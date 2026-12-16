@@ -314,4 +314,66 @@ mode = "rank"
         assert!(bad("watts = 17", "watts = -1").contains("watts must be above 0"));
         assert!(bad("seconds = { desk = 3.0, mini = 10.2 }\n", "").contains("order = \"energy\" needs seconds"));
     }
+
+    #[test]
+    fn jobs_that_are_not_together_do_not_share_a_machine() {
+        let toml = r#"
+[machines.a]
+priority = 1
+accel = "metal"
+jobs = { extract = 2, ocr = 1, chat = 1 }
+[machines.b]
+priority = 2
+accel = "metal"
+jobs = { extract = 2, ocr = 1, chat = 1 }
+[jobs.extract]
+mode = "spread"
+[jobs.ocr]
+mode = "spread"
+not_with = ["extract"]
+[jobs.chat]
+mode = "rank"
+"#;
+        let cfg = Config::from_toml(toml).unwrap();
+        let s = Snapshot::new();
+        let on_a = |job: &str| Lease {
+            id: job.into(),
+            machine: "a".into(),
+            job: job.into(),
+            until: NOW + 60,
+            endpoint: None,
+        };
+        // named on ocr only, it works both ways
+        let (got, a) = spread(&cfg, "ocr", 2, &s, &[on_a("extract")], &[], NOW).unwrap();
+        assert_eq!(got, ["b"]);
+        assert_eq!(a.rejected[0].reasons, ["leased for extract (not together with ocr)"]);
+        assert_eq!(
+            spread(&cfg, "extract", 4, &s, &[on_a("ocr")], &[], NOW).unwrap().0,
+            ["b", "b"]
+        );
+        // more of the same job and a lease that ran out are not affected
+        assert_eq!(
+            spread(&cfg, "extract", 4, &s, &[on_a("extract")], &[], NOW)
+                .unwrap()
+                .0
+                .len(),
+            3
+        );
+        let mut old = on_a("extract");
+        old.until = NOW;
+        assert_eq!(spread(&cfg, "ocr", 2, &s, &[old], &[], NOW).unwrap().0, ["a", "b"]);
+        // through the book: the first keeps its lease on renew, the other waits until it is given back
+        let mut book = Leases::default();
+        let held = book.spread(&cfg, "extract", 4, &s, NOW).unwrap().0;
+        assert!(book.spread(&cfg, "ocr", 2, &s, NOW).unwrap().0.is_empty());
+        assert!(book.renew(&cfg, &held[0].id, &s, NOW + 1).is_ok());
+        // configuration errors
+        let bad = |to: &str| {
+            let t = toml.replace("not_with = [\"extract\"]", to);
+            Config::from_toml(&t).unwrap_err().to_string()
+        };
+        assert!(bad("not_with = [\"nothing\"]").contains("not_with names unknown job nothing"));
+        assert!(bad("not_with = [\"chat\"]").contains("a rank job takes no lease"));
+        assert!(bad("not_with = [\"ocr\"]").contains("not_with names the job itself"));
+    }
 }
